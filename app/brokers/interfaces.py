@@ -64,6 +64,30 @@ class Quote:
 
 
 @dataclass(frozen=True)
+class MarketTick:
+    """Latest quote with its timing, for market monitoring (Phase 1 of the redesign).
+
+    `time_utc` is the broker's tick time converted from server time to UTC; `received_at` is
+    when this process read it (local UTC clock); `call_ms` is how long the terminal call took.
+    """
+    symbol: str
+    bid: Decimal
+    ask: Decimal
+    time_utc: datetime
+    received_at: datetime
+    call_ms: float
+
+    @property
+    def spread(self) -> Decimal:
+        return self.ask - self.bid
+
+    @property
+    def age_s(self) -> float:
+        """Seconds between the broker's last tick and when it was read."""
+        return (self.received_at - self.time_utc).total_seconds()
+
+
+@dataclass(frozen=True)
 class Bar:
     open_time: datetime  # UTC
     open: Decimal
@@ -146,6 +170,10 @@ class BrokerAdapter(Protocol):
     def all_symbols(self) -> list[SymbolSpec]: ...
     def symbol_spec(self, symbol: str) -> SymbolSpec: ...
     def quote(self, symbol: str) -> Quote: ...
+    def latest_tick(self, symbol: str, server_offset_min: int,
+                    dst_rule: str = "none") -> MarketTick: ...
+    def forming_bar_open(self, symbol: str, timeframe: Timeframe, server_offset_min: int,
+                         dst_rule: str = "none") -> datetime | None: ...
     def server_utc_offset_min(self, symbols: list[str]) -> int | None: ...
     def bars(self, symbol: str, timeframe: Timeframe, count: int,
              server_offset_min: int, dst_rule: str = "none") -> list[Bar]: ...

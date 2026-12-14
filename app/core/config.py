@@ -78,8 +78,18 @@ class Settings(BaseSettings):
     exness_mt5_terminal_path: str | None = None
     # Phase 2 connects to demo accounts only. A live (real-money) login is refused unless set.
     allow_live_account_connection: bool = False
+    # Slow cycle: heartbeat, trade protection, symbol refresh (unchanged cadence).
     worker_heartbeat_s: int = Field(15, ge=5)
+    # Full multi-timeframe catch-up; with fast sync on it is a recovery/maintenance pass.
     worker_history_refresh_s: int = Field(300, ge=30)
+    # Fast market monitoring (redesign Phase 1): poll the latest tick of each symbol every
+    # MARKET_POLL_S and store a bar as soon as a tick shows it has closed. false = the
+    # previous behaviour (bars only on the WORKER_HISTORY_REFRESH_S catch-up).
+    market_fast_sync: bool = True
+    market_poll_s: float = Field(1.0, ge=0.2, le=60)
+    # A tick older than this is reported as stale (monitoring only in this phase).
+    market_max_tick_age_s: int = Field(60, ge=5)
+    market_metrics_log_s: int = Field(300, ge=30)
     mt5_connect_timeout_ms: int = Field(60_000, ge=5_000)
     # false: workers only attach to a terminal you have opened; true: they start it themselves.
     mt5_auto_launch: bool = False
@@ -102,6 +112,8 @@ class Settings(BaseSettings):
             raise ValueError("RISK_PER_TRADE_PCT cannot exceed MAX_COMBINED_OPEN_RISK_PCT")
         if self.max_daily_loss_pct > self.max_drawdown_pct:
             raise ValueError("MAX_DAILY_LOSS_PCT cannot exceed MAX_DRAWDOWN_PCT")
+        if self.market_poll_s > self.worker_heartbeat_s:
+            raise ValueError("MARKET_POLL_S cannot exceed WORKER_HEARTBEAT_S")
         return self
 
 

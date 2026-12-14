@@ -110,11 +110,19 @@ uvicorn app.main:app --host 127.0.0.1 --reload
 6. Check `GET /accounts` and `GET /accounts/{id}/symbols`. Logs: `logs\worker-rcg.log`,
    `logs\worker-exness.log`, `logs\supervisor.log`.
 
-What a worker does every cycle: reconnect if needed → refuse a **real-money** login
-(`ALLOW_LIVE_ACCOUNT_CONNECTION=false`) or a terminal logged in to the **wrong broker** →
-record balance/equity → discover/refresh symbols and contract specs (hourly, or right after
-you change a mapping) → fetch new **completed** D1/H4/H1/M15/M5 bars, converted from broker
-server time to UTC.
+What a worker does:
+
+* **Every 15 s (full cycle):** reconnect if needed → refuse a **real-money** login
+  (`ALLOW_LIVE_ACCOUNT_CONNECTION=false`) or a terminal logged in to the **wrong broker** →
+  record balance/equity → trade protection → discover/refresh symbols and contract specs
+  (hourly, or right after you change a mapping) → every 5 minutes, a full catch-up of
+  **completed** D1/H4/H1/M15/M5 bars plus analysis and strategy.
+* **Every second (fast poll, `MARKET_FAST_SYNC`):** read each symbol's latest tick and store a
+  newly completed bar a few seconds after it closes, converted from broker server time to
+  UTC. A failure here never skips the full cycle or trade protection. `logs\worker-*.log`
+  shows a `market:` line every 5 minutes with poll time, tick age and bar close→stored
+  delay. Analysis and the strategy still run on the 5-minute cycle (redesign Phase 3 moves
+  them).
 
 If discovery picks the wrong symbol, or finds none, pin it:
 

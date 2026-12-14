@@ -3,9 +3,17 @@
     python -m app.brokers.worker --broker RCG
     python -m app.brokers.worker --broker EXNESS
 
-Each cycle: (re)connect -> safety checks -> heartbeat (balance/equity snapshot) -> symbol
-discovery (hourly) -> completed-bar history sync. Any broker failure marks the account
-DISCONNECTED and the worker retries with backoff; it never touches the other broker's terminal.
+Two cadences (redesign Phase 1):
+
+* Slow cycle, every WORKER_HEARTBEAT_S: (re)connect -> safety checks -> heartbeat
+  (balance/equity snapshot) -> trade protection -> symbol discovery (hourly) -> full
+  completed-bar catch-up, analysis and strategy every WORKER_HISTORY_REFRESH_S.
+* Fast poll, every MARKET_POLL_S (MARKET_FAST_SYNC=true): latest tick per symbol and newly
+  completed bars stored as soon as a tick shows they closed (app/brokers/market_monitor.py).
+  A failure here is logged and never skips the slow cycle or trade protection.
+
+Any broker failure marks the account DISCONNECTED and the worker retries with backoff; it
+never touches the other broker's terminal.
 
 Safety checks on connect (status BLOCKED, nothing synced, retried slowly):
 * real-money account while ALLOW_LIVE_ACCOUNT_CONNECTION is false;
@@ -26,6 +34,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.analysis.service import analyze_if_stale, engine_from_db
 from app.brokers.interfaces import AccountSnapshot, BrokerAdapter, BrokerError
+from app.brokers.market_monitor import MarketMonitor
 from app.brokers.mt5_adapter import TerminalNotRunning
 from app.brokers.symbols import SYMBOL_TRADE_MODE_DISABLED, discover
 from app.core.config import Settings
@@ -100,32 +109,25 @@ class BrokerWorker:
         self.execution = ExecutionEngine(settings, self.risk)
         self.monitor = TradeMonitor(settings)
         self.failures = 0
+        self._last_slow: datetime | None = None
+        self._last_metrics_log: datetime | None = None
+        self._poll_error_logged = False
+        self.market = MarketMonitor(adapter, _insert_bars, INITIAL_BARS,
+                                    settings.market_max_tick_age_s, self._audit_rejected)
 
     # ---- one cycle --------------------------------------------------------------------
     def tick(self) -> ConnectionStatus:
         try:
             if not self.connected:
                 self._connect()
-            snap = self.adapter.account()
-            with self.Session() as db:
-                self._heartbeat(db, snap)
-                db.commit()
-                self._protect(db)          # positions first: before data, analysis, signals
-                now = self.now()
-                # spec_updated_at is cleared when the operator changes a mapping via the API.
-                pending = db.scalar(select(func.count()).select_from(BrokerSymbol).where(
-                    BrokerSymbol.account_id == self.account_id,
-                    BrokerSymbol.spec_updated_at.is_(None)))
-                if (pending or self._last_symbol_refresh is None
-                        or now - self._last_symbol_refresh >= SYMBOL_REFRESH):
-                    self._refresh_symbols(db)
-                    self._last_symbol_refresh = now
-                    self._last_history_sync = None  # new/changed symbols: sync now
-                if (self._last_history_sync is None or now - self._last_history_sync
-                        >= timedelta(seconds=self.settings.worker_history_refresh_s)):
-                    self._sync_history(db)
-                    self._last_history_sync = now
-                db.commit()
+            now = self.now()
+            if (not self.settings.market_fast_sync or self._last_slow is None
+                    or now - self._last_slow
+                    >= timedelta(seconds=self.settings.worker_heartbeat_s)):
+                self._slow_cycle()
+                self._last_slow = now
+            if self.settings.market_fast_sync:
+                self._poll_market()
             self.failures = 0
             return ConnectionStatus.CONNECTED
         except WorkerBlocked as exc:
@@ -142,13 +144,79 @@ class BrokerWorker:
             else:
                 log.exception("%s worker cycle failed", self.broker_code)
             self._drop_connection()
+            self._last_slow = None           # after reconnecting, start with a slow cycle
             self.failures += 1
             self._set_status(ConnectionStatus.DISCONNECTED, f"{type(exc).__name__}: {exc}")
             return ConnectionStatus.DISCONNECTED
 
+    def _slow_cycle(self) -> None:
+        """Heartbeat, trade protection, symbols, periodic catch-up. Unchanged from before the
+        redesign except that it now also hands the symbol list to the market monitor."""
+        snap = self.adapter.account()
+        with self.Session() as db:
+            self._heartbeat(db, snap)
+            db.commit()
+            self._protect(db)          # positions first: before data, analysis, signals
+            now = self.now()
+            # spec_updated_at is cleared when the operator changes a mapping via the API.
+            pending = db.scalar(select(func.count()).select_from(BrokerSymbol).where(
+                BrokerSymbol.account_id == self.account_id,
+                BrokerSymbol.spec_updated_at.is_(None)))
+            if (pending or self._last_symbol_refresh is None
+                    or now - self._last_symbol_refresh >= SYMBOL_REFRESH):
+                self._refresh_symbols(db)
+                self._last_symbol_refresh = now
+                self._last_history_sync = None  # new/changed symbols: sync now
+            if (self._last_history_sync is None or now - self._last_history_sync
+                    >= timedelta(seconds=self.settings.worker_history_refresh_s)):
+                self._sync_history(db)
+                self._last_history_sync = now
+            db.commit()
+            self.market.configure([(m.id, m.symbol) for m in db.scalars(select(BrokerSymbol)
+                                   .where(BrokerSymbol.account_id == self.account_id,
+                                          BrokerSymbol.trade_mode
+                                          != SYMBOL_TRADE_MODE_DISABLED))])
+
+    def _poll_market(self) -> None:
+        """Fast path: ticks and newly completed bars. Errors are contained here; a lost
+        terminal connection is re-raised so the worker reconnects."""
+        try:
+            with self.Session() as db:
+                account = db.get(TradingAccount, self.account_id)
+                if account is None or account.server_utc_offset_min is None:
+                    return
+                now = self.now()
+                self.market.poll(db, account.server_utc_offset_min, rule_for(account.broker),
+                                 now)
+                db.commit()
+            self._poll_error_logged = False
+            if (self._last_metrics_log is None or now - self._last_metrics_log
+                    >= timedelta(seconds=self.settings.market_metrics_log_s)):
+                self._last_metrics_log = now
+                log.info("%s %s", self.broker_code, self.market.report(now))
+        except BrokerError:
+            if not self.adapter.is_connected():
+                raise
+            self._log_poll_error()
+        except Exception:
+            self._log_poll_error()
+
+    def _log_poll_error(self) -> None:
+        if not self._poll_error_logged:         # once per failure streak, not every second
+            log.exception("%s market poll failed (slow cycle and protection unaffected)",
+                          self.broker_code)
+            self._poll_error_logged = True
+
+    def _audit_rejected(self, db: Session, symbol: str, tf: Timeframe,
+                        rejected: list[str]) -> None:
+        audit(db, AuditCategory.BROKER, self._source, "bars_rejected",
+              f"{symbol} {tf.value}: {len(rejected)} bar(s) rejected, e.g. {rejected[0]}",
+              Severity.WARNING, account_id=self.account_id, examples=rejected[:5])
+
     def next_delay_s(self, status: ConnectionStatus) -> float:
         if status is ConnectionStatus.CONNECTED:
-            return self.settings.worker_heartbeat_s
+            return (self.settings.market_poll_s if self.settings.market_fast_sync
+                    else self.settings.worker_heartbeat_s)
         if status is ConnectionStatus.BLOCKED:
             return BLOCKED_RETRY_S
         return BACKOFF_S[min(self.failures, len(BACKOFF_S)) - 1]

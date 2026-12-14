@@ -315,10 +315,13 @@ def test_algo_trading_off_is_caught_before_any_order(db, world):
     assert out.status == "rejected" and "Algo Trading is switched off" in out.message
     assert "order_send" not in world["fake"].calls and "order_check" not in world["fake"].calls
     # the worker warns once when it flips off, and once when it comes back
-    w = world["worker"]
-    w.tick()
-    w.tick()
-    world["fake"].algo_trading = True
+    w, fake = world["worker"], world["fake"]
+    step = timedelta(seconds=w.settings.worker_heartbeat_s)     # one full cycle each
+    for _ in range(2):
+        fake.now += step
+        w.tick()
+    fake.algo_trading = True
+    fake.now += step
     w.tick()
     assert audits(db, "algo_trading_off") == 1 and audits(db, "algo_trading_on") == 1
 

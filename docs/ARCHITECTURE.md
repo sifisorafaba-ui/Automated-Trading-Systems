@@ -1,5 +1,17 @@
 # Architecture and database design (Phases 1–10)
 
+## Redesign Phase 1: market monitoring (see docs/REDESIGN_TRACKER.md)
+
+* The worker has two cadences:
+  * **slow cycle** every `WORKER_HEARTBEAT_S`: heartbeat, trade protection first, symbols, and every `WORKER_HISTORY_REFRESH_S` the full bar catch-up, analysis and strategy;
+  * **fast poll** every `MARKET_POLL_S`: `app/brokers/market_monitor.py`.
+* `MT5Adapter.latest_tick()` returns a `MarketTick`: bid/ask, broker tick time in UTC (ms precision when available), age, and the terminal call duration. `forming_bar_open()` gives the open time of the bar still forming.
+* Bars are detected from ticks. The next bar of a timeframe is due when a tick arrives at or after the close of the bar following the last stored one. The monitor then fetches only the newest completed bars and inserts them through the worker's `_insert_bars`: same validation, same unique key, duplicates ignored.
+  * A bar the terminal hasn't built yet is retried with a 1–30 s back-off.
+  * A bar the broker never formed is resolved from the forming bar.
+* Metrics are kept in memory and logged every `MARKET_METRICS_LOG_S`: poll duration, tick call duration, tick age, bar close→stored delay per timeframe, fetches and misses.
+* `MARKET_FAST_SYNC=false` restores the previous single-cadence worker.
+
 ## Phase 10 additions: validation, operations and readiness
 
 * `app/validation/forward.py`: the demo forward-test report. It covers:

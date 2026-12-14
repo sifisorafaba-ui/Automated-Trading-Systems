@@ -46,6 +46,12 @@ def rcg() -> FakeMT5:
                    currency="ZAR", symbols=list(RCG_SYMBOLS))
 
 
+def later_tick(w: BrokerWorker, fake: FakeMT5):
+    """The next full (slow) cycle: one heartbeat interval later on the simulated clock."""
+    fake.now += timedelta(seconds=SETTINGS.worker_heartbeat_s)
+    return w.tick()
+
+
 def count(db, model, *where):
     return db.scalar(select(func.count()).select_from(model).where(*where))
 
@@ -202,7 +208,7 @@ def test_manual_mapping_is_kept_and_validated(db, client):
     assert r.status_code == 200 and r.json()["mapping_source"] == "manual"
 
     # Discovery would prefer NAS100m, but the manual choice stays.
-    w.tick()
+    later_tick(w, fake)
     db.expire_all()
     rows = {s["instrument"]: s for s in client.get(f"/accounts/{acc.id}/symbols").json()}
     assert rows["NAS100"]["symbol"] == "USTECm"
@@ -210,8 +216,8 @@ def test_manual_mapping_is_kept_and_validated(db, client):
 
     # A symbol that doesn't exist: flagged once, not retried every heartbeat.
     client.put(f"/accounts/{acc.id}/symbols/US30", json={"symbol": "DOESNOTEXIST"})
-    w.tick()
-    w.tick()
+    later_tick(w, fake)
+    later_tick(w, fake)
     db.expire_all()
     rows = {s["instrument"]: s for s in client.get(f"/accounts/{acc.id}/symbols").json()}
     assert rows["US30"]["trade_mode"] == 0
@@ -219,7 +225,7 @@ def test_manual_mapping_is_kept_and_validated(db, client):
 
     # Back to discovery.
     assert client.delete(f"/accounts/{acc.id}/symbols/US30").status_code == 204
-    w.tick()
+    later_tick(w, fake)
     db.expire_all()
     rows = {s["instrument"]: s for s in client.get(f"/accounts/{acc.id}/symbols").json()}
     assert rows["US30"]["symbol"] == "US30m" and rows["US30"]["mapping_source"] == "discovered"

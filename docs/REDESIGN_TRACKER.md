@@ -16,8 +16,8 @@ Approved direction (plan section 1):
 
 | Phase | Status | Completion evidence / notes |
 |---|---|---|
-| 0 — Baseline | **COMPLETE** (14 Dec 2026), except the feature branch | Repository = ZIP (1,144 files identical). Versions and configuration recorded. DB backup `backups/trading-20261214-194954.dump`. Test baseline recorded. Latency measured. README corrected. A feature branch needs operator approval (see blockers). |
-| 1 — Market monitoring | NOT STARTED | |
+| 0 — Baseline | **COMPLETE** (14 Dec 2026) | Repository = ZIP (1,144 files identical). Versions and configuration recorded. DB backup `backups/trading-20261214-194954.dump`. 287 tests passing. Latency measured. README corrected. Branch `redesign/phase-1-market-monitoring`, commit `ed64567`. |
+| 1 — Market monitoring | **CODE COMPLETE, live measurement pending** | Tick retrieval with UTC time, age and call duration; tick-driven completed-bar sync; slow cycle and protection unchanged; metrics logged; kill switch `MARKET_FAST_SYNC`. 303 tests pass (16 new). Acceptance still needs a live run on both demo terminals showing bar close→stored in seconds (see checkpoint). |
 | 2 — Incremental analysis | NOT STARTED | |
 | 3 — Strict strategy integration | NOT STARTED | |
 | 4 — Early-entry strategy | NOT STARTED | |
@@ -29,16 +29,16 @@ Approved direction (plan section 1):
 
 | Field | Value |
 |---|---|
-| Current phase | Phase 1 — Market monitoring and incremental data (not started) |
-| Current task | Create the feature branch `redesign/phase-1-market-monitoring` from `main` @ `2e33b6b`. |
-| Last completed task | Phase 0 baseline (see session record 1). |
+| Current phase | Phase 1 — Market monitoring and incremental data |
+| Current task | Live measurement on both demo terminals (acceptance for Phase 1). |
+| Last completed task | Phase 1 code and tests (session record 2). |
 | Last test run | 14 Dec 2026, full suite (`pytest -q`) and `ruff check app tests` |
-| Test result | 287 passed, 0 failed (219 s); ruff: all checks passed |
-| Current branch / commit | `main` @ `2e33b6b` ("Project completion", 14 Dec 2026 21:13 SAST; includes all Phase 1–10 work), plus this session's uncommitted README/tracker edits |
-| Files changed in latest session | `README.md` (stale capability statements corrected), `docs/REDESIGN_TRACKER.md` (new) |
-| Known blockers | (1) Operator approval to create the branch and commit the current working tree as the baseline. (2) The trading system was shut down at about 19:32 UTC on 14 Dec; restart it with the terminals open before any live measurement. |
-| Next exact action | Branch from `main`, then add tick/quote retrieval with freshness metadata to `MT5Adapter` (Phase 1, first checkbox), with tests in `tests/test_mt5_adapter.py`. |
-| Last updated | 14 December 2026 |
+| Test result | 303 passed, 0 failed (243 s); ruff: all checks passed |
+| Current branch / commit | `redesign/phase-1-market-monitoring` (from `main` @ `2e33b6b`); Phase 0 commit `ed64567`; Phase 1 commit recorded in session record 2 |
+| Files changed in latest session | see session record 2 |
+| Known blockers | The trading system is shut down (since about 19:32 UTC on 14 Dec). The live measurement needs both MT5 terminals open and `scripts\start_trading.ps1` run from this branch. |
+| Next exact action | With the system running for at least 30 minutes, read the `market:` lines in `logs/worker-*.log` and rerun the Phase 0 latency query. Target: M5 close→stored median under 5 s (was about 280 s), no duplicate or rejected bars, protection still every 15 s. Then mark Phase 1 complete and start Phase 2 (incremental analysis). |
+| Last updated | 14 December 2026 (session 2) |
 
 ## Phase 0 evidence
 
@@ -142,3 +142,33 @@ within a few seconds of the bar close, measured rather than promised.
 | Remaining work | Feature branch and baseline commit (needs approval); Phases 1–7. |
 | Next exact action | Create the branch `redesign/phase-1-market-monitoring`, then add tick/quote retrieval with freshness to `MT5Adapter` with tests. |
 | Git commit / checkpoint reference | `main` @ `2e33b6b` (baseline). Working-tree changes are not committed yet. |
+
+### Session record 2 — 14 December 2026
+
+| Field | Record |
+|---|---|
+| Phase / task | Phase 1 — market monitoring and incremental data |
+| Objective | Store completed bars seconds after they close instead of on the 300 s cycle, without touching strategy, risk or protection. |
+| Files inspected | `app/brokers/worker.py`, `app/brokers/mt5_adapter.py`, `app/brokers/interfaces.py`, `app/core/config.py`, `tests/fake_mt5.py`, `tests/test_worker.py`, `tests/test_execution.py` |
+| Files changed | `app/brokers/interfaces.py` (`MarketTick`, protocol methods), `app/brokers/mt5_adapter.py` (`latest_tick`, `forming_bar_open`), `app/brokers/market_monitor.py` (new), `app/brokers/worker.py` (slow cycle and fast poll split), `app/core/config.py` (`MARKET_*` settings with validation), `tests/test_market_monitor.py` (new, 16 tests), `tests/test_worker.py` and `tests/test_execution.py` (advance the simulated clock between full cycles), `.env.example`, `README.md`, `docs/ARCHITECTURE.md`, this tracker |
+| What was implemented | See the list below this table. |
+| Tests/commands executed | `ruff check app tests`; `pytest -q` (full) |
+| Test results | 303 passed, 0 failed (243 s); ruff clean |
+| Issues discovered / decisions made | See the list below this table. |
+| Remaining work | Live measurement (acceptance). Then Phase 2: incremental analysis. |
+| Next exact action | See "Next exact action" in the checkpoint. |
+| Git commit / checkpoint reference | branch `redesign/phase-1-market-monitoring`; Phase 1 commit follows `ed64567` |
+
+What was implemented:
+1. `latest_tick()` returns bid/ask, UTC tick time with ms precision, age and terminal call duration, and rejects invalid quotes.
+2. The worker runs the slow cycle (heartbeat, protection first, symbols, 300 s catch-up and strategy) every 15 s as before.
+3. A new fast poll runs every `MARKET_POLL_S` (1 s). It detects a completed bar from the first tick past its close, then fetches and stores only the new bars through the existing `_insert_bars` (validation and unique key).
+4. A bar the terminal hasn't built yet is retried with a 1–30 s back-off. A bar the broker never formed is resolved from the forming bar.
+5. Poll errors are contained and logged once per streak. A lost terminal triggers a reconnect.
+6. Metrics are logged every 5 min.
+
+Issues discovered / decisions made:
+1. **Protection cadence.** The plan says to preserve `_protect()` on every worker cycle. The worker now cycles every second, so protection stays on the 15 s slow cycle (its previous cadence). It always runs first in that cycle and is never skipped by fast-poll failures; a test covers this. Running it every second would add terminal and database load without a protection benefit at today's positions. Revisit in Phase 5 if needed.
+2. **Two existing tests** assumed every `tick()` was a full cycle. They now advance the simulated clock by one heartbeat between full cycles. The behaviour they verify is unchanged.
+3. **Analysis and strategy timing are deliberately unchanged** (plan Phase 3). Bars now arrive early, but decisions still happen on the 300 s cycle.
+4. **Tick staleness is logged, not enforced** (plan: entry gating comes later).

@@ -29,6 +29,7 @@ from app.brokers.interfaces import (
     BrokerError,
     BrokerResult,
     ClosedDeal,
+    MarketTick,
     OrderPlacementDisabled,
     OrderRequest,
     PositionSnapshot,
@@ -188,6 +189,35 @@ class MT5Adapter:
                 raise BrokerError(f"cannot add {symbol!r} to Market Watch")
             info = self.mt5.symbol_info(symbol)
         return self._spec(info)
+
+    def latest_tick(self, symbol: str, server_offset_min: int,
+                    dst_rule: str = "none") -> MarketTick:
+        """The latest tick with its time in UTC (millisecond precision where the terminal
+        provides it) and the duration of the terminal call. Raises BrokerError when there is
+        no tick or the quote is invalid; staleness is the caller's decision (see age_s)."""
+        t0 = _time.perf_counter()
+        tick = self.mt5.symbol_info_tick(symbol)
+        call_ms = (_time.perf_counter() - t0) * 1000
+        received = datetime.fromtimestamp(self._clock(), UTC)
+        if tick is None:
+            raise BrokerError(f"no tick for {symbol!r}: {self.mt5.last_error()}")
+        bid, ask = _d(tick.bid), _d(tick.ask)
+        if bid <= 0 or ask <= 0 or ask < bid:
+            raise BrokerError(f"invalid quote for {symbol!r}: bid {bid} ask {ask}")
+        msc = getattr(tick, "time_msc", 0) or 0
+        server_dt = datetime.fromtimestamp(msc / 1000 if msc else tick.time, UTC)
+        return MarketTick(symbol=symbol, bid=bid, ask=ask,
+                          time_utc=server_to_utc(server_dt, server_offset_min, dst_rule),
+                          received_at=received, call_ms=round(call_ms, 3))
+
+    def forming_bar_open(self, symbol: str, timeframe: Timeframe, server_offset_min: int,
+                         dst_rule: str = "none") -> datetime | None:
+        """Open time (UTC) of the bar still forming, or None if the terminal has none."""
+        rates = self.mt5.copy_rates_from_pos(symbol, self._tf[timeframe], 0, 1)
+        if rates is None or len(rates) == 0:
+            return None
+        return server_to_utc(datetime.fromtimestamp(int(rates[-1]["time"]), UTC),
+                             server_offset_min, dst_rule)
 
     def quote(self, symbol: str) -> Quote:
         tick = self.mt5.symbol_info_tick(symbol)
