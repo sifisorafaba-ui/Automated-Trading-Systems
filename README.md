@@ -1,4 +1,4 @@
-# Automated Trading System — Phase 6 (execution on demo)
+# Automated Trading System — demo trading, validation phase (Phases 1–10 built)
 
 ## Starting everything and the dashboard
 
@@ -47,12 +47,14 @@ To stop: `POST /controls/disable` (no new trades), `POST /controls/emergency-sto
 (emergency stop + close every position of this system at both brokers).
 
 Multi-timeframe trading system for XAUUSD, US30 and NAS100 through MT5 (RCG Markets, Exness).
-**The system cannot place orders yet.** Broker workers read account data, symbols and price
-history, validate every bar, run the technical analysis on each new bar, and evaluate the
-`mtf_price_action` strategy on each new M5 bar, storing confirmed and rejected signals with
-their full reasoning. Automated trading is off by default and the API refuses to enable it
-until the execution engine exists (Phase 6). **The strategy is not validated:** early replays
-on 10 days of data were losing; see the Phase 9 backtest before relying on any signal.
+**The system places orders on the demo accounts** when automated trading is enabled: broker
+workers read account data, symbols and price history, validate every bar, analyse each new bar,
+evaluate the `mtf_price_action` strategy on each new M5 bar, pass signals through the risk
+engine and send orders with a broker-verified stop-loss. Two keys must both be on:
+`TRADING_ENABLED=true` in `.env` and `POST /controls/enable` (operator). Live (real-money)
+trading is blocked (`LIVE_TRADING_ALLOWED=false`, `ALLOW_LIVE_ACCOUNT_CONNECTION=false`).
+**The strategy is not validated:** the Phase 9 backtest shows no proven edge yet; see the
+backtest and forward-test reports (Phase 10) before relying on any signal.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for components, data flow and the schema.
 
@@ -74,7 +76,7 @@ uvicorn app.main:app --host 127.0.0.1 --reload
 ```
 
 * API docs: http://127.0.0.1:8000/docs
-* Health: http://127.0.0.1:8000/health → `status: healthy`, `trading_enabled: false`
+* Health: http://127.0.0.1:8000/health → `status: healthy` and the trading switches
 
 ## MT5 terminals (Phase 2)
 
@@ -84,7 +86,7 @@ uvicorn app.main:app --host 127.0.0.1 --reload
    Tick "Save password" so the terminal can reconnect by itself. Credentials stay in the
    terminal; this application never stores them.
 3. In each terminal check Tools → Options → Charts → *Max bars in chart* is at least 100000
-   (the first sync requests up to 10,000 M5 bars). To place orders (Phase 6), turn on the
+   (the first sync requests up to 10,000 M5 bars). To place orders, turn on the
    **Algo Trading** toolbar button and, in Tools → Options → Expert Advisors, tick *Allow
    algorithmic trading* and untick *Disable algorithmic trading when the account / profile
    has been changed*. With it off, orders fail with retcode 10027; the risk engine and smoke
@@ -136,7 +138,7 @@ ruff check app tests
 |---|---|---|
 | GET | `/health` | DB connectivity + trading state |
 | GET | `/controls` | global switches |
-| POST | `/controls/enable` | refused (409) until Phase 6 |
+| POST | `/controls/enable` | turn automated trading on (409 unless `TRADING_ENABLED=true`, no emergency stop, demo mode) |
 | POST | `/controls/disable` | turn automated trading off |
 | POST | `/controls/emergency-stop` `{"reason": "..."}` | block new entries immediately |
 | POST | `/controls/emergency-stop/reset` | clear stop (and any close-all); trading stays off |
