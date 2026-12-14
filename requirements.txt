@@ -1,0 +1,18 @@
+fastapi>=0.115
+uvicorn[standard]>=0.30
+pydantic>=2.8
+pydantic-settings>=2.4
+sqlalchemy>=2.0.30
+alembic>=1.13
+psycopg[binary]>=3.2
+pandas>=2.2
+numpy>=1.26
+
+# dev / test
+pytest>=8.2
+httpx>=0.27
+ruff>=0.5
+
+# MT5 terminal bridge (Windows only; needs installed MT5 terminals to connect)
+MetaTrader5>=5.0.45
+psutil>=5.9   # checks a terminal is already open before attaching to it

@@ -1,0 +1,90 @@
+"""Environment-based configuration.
+
+Safety rules enforced here, at load time:
+* automated trading defaults to OFF;
+* live mode is refused unless LIVE_TRADING_ALLOWED is also set;
+* risk limits must be positive and internally consistent.
+"""
+
+from enum import StrEnum
+from functools import lru_cache
+
+from pydantic import Field, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class TradingMode(StrEnum):
+    DEMO = "demo"
+    LIVE = "live"
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    app_name: str = "Automated Trading System"
+    environment: str = "development"
+    log_level: str = "INFO"
+    log_dir: str = "logs"
+
+    database_url: str = "postgresql+psycopg://trading:change_me_local_only@localhost:5433/trading"
+
+    # Safety switches
+    trading_enabled: bool = False
+    trading_mode: TradingMode = TradingMode.DEMO
+    live_trading_allowed: bool = False
+
+    # Default risk limits (percent of equity unless stated)
+    risk_per_trade_pct: float = Field(1.0, gt=0, le=5)
+    max_daily_loss_pct: float = Field(3.0, gt=0, le=50)
+    max_drawdown_pct: float = Field(10.0, gt=0, le=100)
+    max_combined_open_risk_pct: float = Field(2.0, gt=0, le=20)
+    max_open_trades: int = Field(4, ge=1)
+    max_trades_per_instrument: int = Field(1, ge=1)
+    max_consecutive_losses: int = Field(3, ge=1)
+    min_risk_reward: float = Field(2.0, gt=0)
+
+    # Provisional, like the limits above. Same-direction risk across correlated instruments
+    # (US30 + NAS100, or one instrument at both brokers) is capped at this.
+    max_correlated_risk_pct: float = Field(1.5, gt=0, le=20)
+    # Never commit more than this share of free margin to one new trade.
+    max_margin_usage_pct: float = Field(50.0, gt=0, le=100)
+    # A RESERVED reservation with no trade after this many minutes is released.
+    reservation_timeout_min: int = Field(5, ge=1)
+
+    # Execution (Phase 6)
+    magic_number: int = 515001                 # marks this system's orders in MT5
+    order_verify_attempts: int = Field(6, ge=1)
+    order_verify_delay_s: float = Field(0.5, ge=0)
+    submitted_timeout_min: int = Field(3, ge=1)   # SUBMITTED without a position -> FAILED
+
+    news_blackout_before_min: int = Field(30, ge=0)
+    news_blackout_after_min: int = Field(30, ge=0)
+
+    rcg_mt5_terminal_path: str | None = None
+    exness_mt5_terminal_path: str | None = None
+    # Phase 2 connects to demo accounts only. A live (real-money) login is refused unless set.
+    allow_live_account_connection: bool = False
+    worker_heartbeat_s: int = Field(15, ge=5)
+    worker_history_refresh_s: int = Field(300, ge=30)
+    mt5_connect_timeout_ms: int = Field(60_000, ge=5_000)
+    # false: workers only attach to a terminal you have opened; true: they start it themselves.
+    mt5_auto_launch: bool = False
+
+    def terminal_path(self, broker_code: str) -> str | None:
+        return {"RCG": self.rcg_mt5_terminal_path,
+                "EXNESS": self.exness_mt5_terminal_path}.get(broker_code.upper())
+
+    @model_validator(mode="after")
+    def _safety_checks(self) -> "Settings":
+        if self.trading_mode is TradingMode.LIVE and not self.live_trading_allowed:
+            raise ValueError("TRADING_MODE=live requires LIVE_TRADING_ALLOWED=true")
+        if self.risk_per_trade_pct > self.max_combined_open_risk_pct:
+            raise ValueError("RISK_PER_TRADE_PCT cannot exceed MAX_COMBINED_OPEN_RISK_PCT")
+        if self.max_daily_loss_pct > self.max_drawdown_pct:
+            raise ValueError("MAX_DAILY_LOSS_PCT cannot exceed MAX_DRAWDOWN_PCT")
+        return self
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
