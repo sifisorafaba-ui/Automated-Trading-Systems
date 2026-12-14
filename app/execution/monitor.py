@@ -76,6 +76,11 @@ class TradeMonitor:
                 self._finalise(db, t, adapter, now, source)
                 report["closed"] += 1
                 continue
+            # Live values for the dashboard (it never talks to MT5 itself).
+            t.management_state = {**(t.management_state or {}), "live": {
+                "price": str(pos.price_current) if pos.price_current is not None else None,
+                "profit": str(pos.profit), "broker_stop": str(pos.stop_loss),
+                "at": now.isoformat()}}
             if ensure_protection(db, t, pos, adapter, bs.digits, now, source,
                                  self.s.magic_number):
                 report["protected"] += 1

@@ -138,3 +138,7 @@ class AccountSnapshot(Base):
     margin_free: Mapped[Decimal] = mapped_column(Money)
     margin_level: Mapped[Decimal | None]
     profit: Mapped[Decimal] = mapped_column(Money)
+    # Net deposits/withdrawals/credits since UTC midnight (not trading P/L). Daily loss is
+    # measured against start-of-day equity plus this, so a top-up can't hide a loss and a
+    # withdrawal can't look like one.
+    cash_flow_today: Mapped[Decimal | None] = mapped_column(Money)

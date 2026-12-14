@@ -1,5 +1,31 @@
 # Automated Trading System — Phase 6 (execution on demo)
 
+## Starting everything and the dashboard
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\start_trading.ps1
+```
+
+Starts Docker and the database, checks both MT5 terminals are open, starts the workers and the
+API in their own minimized windows ("Trading workers", "Trading API") and opens the dashboard
+at http://127.0.0.1:8000/dashboard/. Those windows keep running when an editor or terminal tab
+closes; close a window (or press Ctrl+C in it) to stop that part.
+
+**Login.** Create your user once (the password is typed at a hidden prompt, min 10 characters):
+
+```powershell
+python -m app.auth.users add yourname --role operator
+```
+
+`operator` may change controls, limits and switches; `viewer` can only look. Every change is
+in the audit log under the username. Sessions last 12 hours. The API must stay on 127.0.0.1.
+
+**Dashboard pages:** Overview (accounts, portfolio, market, news), Signals (with the reasoning
+and every risk check), Trades & performance (open positions live, history, win rate, R, equity
+curve), Chart (candles, EMAs, zones and levels per timeframe), Controls & risk, System (worker
+health, data freshness, errors, audit log). To change the dashboard: `cd dashboard`,
+`npm install`, `npm run dev` (port 5173, proxies the API), then `npm run build`.
+
 ## Turning on automated demo trading
 
 Nothing trades until every switch below is on. Do them in order, demo accounts only:
@@ -129,10 +155,68 @@ ruff check app tests
 | GET | `/strategy/{account}/{instrument}/evaluate` | live decision with its reasons; stores nothing |
 | GET | `/signals?account_id=3&status=confirmed` | stored signals, newest first |
 | GET | `/signals/{id}` | one signal with its decision inputs and linked analyses |
+| GET | `/news/upcoming?hours=48&impact=high` | calendar events (UTC and local time) |
+| GET | `/news/status` | blackout state and next high-impact event per instrument |
+| POST | `/news/events` | add/update events by hand (times with UTC offset) |
 | GET | `/risk/status` | limits, equity, daily loss, drawdown, open risk, lockout |
 | GET | `/risk/decisions?signal_id=` | each signal's risk decision, size and all 15 gate results |
 | PUT | `/risk/limits` | new version of the risk limits (starts unapproved) |
 | POST | `/risk/limits/{id}/approve` | operator approval of the active limits |
+
+## Economic calendar and news blackouts
+
+High-impact events block new entries on the instruments they affect (any USD event: gold, US30
+and NAS100) from 30 minutes before to 30 minutes after — 45 after for jobs and inflation data,
+60 after for rate decisions and central-bank events. Open positions stay protected.
+
+Events come from the **official US release schedules** (`NEWS_PROVIDER=official`): the
+iCalendar feeds and release pages of the Bureau of Labor Statistics and the Bureau of Economic
+Analysis, the Census Bureau's indicator calendar and the Federal Reserve's FOMC calendar. These
+are public-domain schedules published for subscription (no licence needed, no third-party
+scraping; Investing.com is not used). The supervisor's news worker refreshes them every 15
+minutes, but each agency is downloaded at most every 6 hours. If a download fails, the cached
+copy is used for up to 7 days.
+
+| Blocks entries (high) | Shown only (medium) |
+|---|---|
+| Non-Farm Payrolls, CPI, PPI, PCE, GDP (all estimates), Retail Sales, FOMC statement, press conference and minutes | JOLTS, Employment Cost Index, import/export prices, productivity, trade balance, durable goods, housing starts, new home sales |
+
+Not covered (no official schedule): ISM PMIs, consumer sentiment, ADP, weekly jobless claims and
+speeches. Add any of them with a CSV and `NEWS_PROVIDER=official,csv`
+(`NEWS_CSV_PATH=...`), or load a one-off file:
+
+```powershell
+python -m app.news.service                          # refresh from the configured provider now
+python -m app.news.importer C:\path\to\calendar.csv
+```
+
+Column format: `app/news/providers/csv_file.py`; template: `config/economic_calendar_template.csv`.
+
+## Validation and operations (Phase 10)
+
+```powershell
+python -m app.validation.forward --account 3     # demo forward test vs backtest, with parity replay
+python -m app.validation.readiness                # go-live checklist (spec 13.1 + ops + security)
+powershell -ExecutionPolicy Bypass -File scripts\backup_db.ps1
+```
+
+See [docs/OPERATIONS.md](docs/OPERATIONS.md) for the runbook (emergency stop, recovery, alerts,
+backups, VPS). The dashboard's **Validation** page shows the checklist and both forward tests.
+Passing the checklist never enables live trading.
+
+## Backtesting (Phase 9)
+
+```powershell
+python -m app.backtest.history --broker EXNESS --months 12   # download older history (terminal open)
+python -m app.backtest.run --account 3                        # backtest + validation report
+python -m app.backtest.run --account 3 --commission 7 --variants baseline,wider_stops
+```
+
+The report (`reports/backtest-acc<id>-<time>/summary.md`) compares strategy variants, picks one
+on the first 70% of the period only, and judges it on the remaining 30% it never saw, with a
+95% confidence interval on expectancy. Treat a positive in-sample result as nothing until the
+out-of-sample interval is above zero. Commission defaults to `commission_per_lot` in the
+broker's `adapter_config` (0 if unset): set it for accounts that charge commission.
 
 ## Analysis and maintenance commands
 
@@ -146,7 +230,7 @@ python -m app.market_data.rebuild --account 2 --yes
 `rebuild` deletes one account's bars and analysis so the worker downloads them again, e.g.
 after a time-conversion fix. Run the worker for that broker afterwards.
 
-No authentication yet — bind to `127.0.0.1` only. Auth is required before any VPS deployment.
+The API binds to `127.0.0.1` only and requires login (Phase 8).
 
 ## Known limits
 

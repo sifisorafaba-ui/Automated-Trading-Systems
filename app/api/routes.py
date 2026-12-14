@@ -4,17 +4,19 @@ No authentication yet: run bound to 127.0.0.1 only. Role-protected controls arri
 dashboard (Phase 8) and are a precondition for any VPS deployment.
 """
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from app.api.auth import operator_actor
 from app.core.config import Settings, get_settings
 from app.db.session import get_db
 from app.domain import AccountMode
 from app.services import controls
 
 router = APIRouter()
+public = APIRouter()   # no login: /health only
 
 
 class ControlsOut(BaseModel):
@@ -47,11 +49,7 @@ def _out(ctl) -> ControlsOut:
     )
 
 
-def _actor(x_operator: str | None = Header(default=None)) -> str:
-    return x_operator or "local-operator"
-
-
-@router.get("/health")
+@public.get("/health")
 def health(settings: Settings = Depends(get_settings), db: Session = Depends(get_db)) -> dict:
     try:
         db.execute(text("SELECT 1"))
@@ -81,7 +79,7 @@ def get_controls(db: Session = Depends(get_db)):
 
 @router.post("/controls/enable", response_model=ControlsOut)
 def enable(db: Session = Depends(get_db), settings: Settings = Depends(get_settings),
-           actor: str = Depends(_actor)):
+           actor: str = Depends(operator_actor)):
     try:
         return _out(controls.enable_auto_trading(db, settings, actor))
     except controls.ControlError as exc:
@@ -89,29 +87,30 @@ def enable(db: Session = Depends(get_db), settings: Settings = Depends(get_setti
 
 
 @router.post("/controls/disable", response_model=ControlsOut)
-def disable(db: Session = Depends(get_db), actor: str = Depends(_actor)):
+def disable(db: Session = Depends(get_db), actor: str = Depends(operator_actor)):
     return _out(controls.disable_auto_trading(db, actor))
 
 
 @router.post("/controls/emergency-stop", response_model=ControlsOut)
-def emergency_stop(body: ReasonIn, db: Session = Depends(get_db), actor: str = Depends(_actor)):
+def emergency_stop(body: ReasonIn, db: Session = Depends(get_db),
+                   actor: str = Depends(operator_actor)):
     return _out(controls.emergency_stop(db, actor, body.reason))
 
 
 @router.post("/controls/close-all", response_model=ControlsOut)
-def close_all(body: ReasonIn, db: Session = Depends(get_db), actor: str = Depends(_actor)):
+def close_all(body: ReasonIn, db: Session = Depends(get_db), actor: str = Depends(operator_actor)):
     """Emergency stop + close every position of this system at both brokers."""
     return _out(controls.close_all(db, actor, body.reason))
 
 
 @router.post("/controls/emergency-stop/reset", response_model=ControlsOut)
-def reset_emergency_stop(db: Session = Depends(get_db), actor: str = Depends(_actor)):
+def reset_emergency_stop(db: Session = Depends(get_db), actor: str = Depends(operator_actor)):
     return _out(controls.reset_emergency_stop(db, actor))
 
 
 @router.post("/controls/mode", response_model=ControlsOut)
 def set_mode(body: ModeIn, db: Session = Depends(get_db),
-             settings: Settings = Depends(get_settings), actor: str = Depends(_actor)):
+             settings: Settings = Depends(get_settings), actor: str = Depends(operator_actor)):
     try:
         return _out(controls.set_mode(db, settings, body.mode, actor))
     except controls.ControlError as exc:

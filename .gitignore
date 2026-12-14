@@ -8,3 +8,5 @@ logs/
 data/
 *.db
 *.sqlite
+reports/
+backups/

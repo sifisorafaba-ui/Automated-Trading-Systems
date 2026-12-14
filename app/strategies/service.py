@@ -75,7 +75,16 @@ def evaluate(db: Session, bs: BrokerSymbol, account: TradingAccount,
                         server_offset_min=account.server_utc_offset_min or 0,
                         dst_rule=rule_for(account.broker),
                         **({"min_risk_reward": rr} if (rr := min_risk_reward(db)) else {}))
-    return Evaluation(strategy.evaluate(view, ctx, now), view, setting_id)
+    decision = strategy.evaluate(view, ctx, now)
+    if isinstance(decision, SignalCandidate):
+        # Volatility context for the audit trail; the blackout itself is a risk gate.
+        from app.news.service import context as news_context
+        from app.risk.engine import active_limits
+        lim = active_limits(db, account.id)
+        decision.decision_inputs["news"] = news_context(
+            db, bs.instrument.code.value, now, lim.news_blackout_before_min if lim else 30,
+            lim.news_blackout_after_min if lim else 30)
+    return Evaluation(decision, view, setting_id)
 
 
 def record(db: Session, bs: BrokerSymbol, account: TradingAccount, ev: Evaluation,

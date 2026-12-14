@@ -3,11 +3,12 @@
 from datetime import UTC, datetime
 from decimal import Decimal
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
+from app.api.auth import operator_actor
 from app.core.config import Settings, get_settings
 from app.db.session import get_db
 from app.domain import AuditCategory, Severity
@@ -36,10 +37,6 @@ class LimitsIn(BaseModel):
     max_slippage_points: int | None = Field(None, ge=0)
     news_blackout_before_min: int | None = Field(None, ge=0)
     news_blackout_after_min: int | None = Field(None, ge=0)
-
-
-def _actor(x_operator: str | None = Header(default=None)) -> str:
-    return x_operator or "local-operator"
 
 
 def _limits_out(r: RiskSetting) -> dict:
@@ -79,7 +76,8 @@ def decisions(signal_id: int | None = None, account_id: int | None = None,
 
 
 @router.put("/limits")
-def change_limits(body: LimitsIn, db: Session = Depends(get_db), actor: str = Depends(_actor)):
+def change_limits(body: LimitsIn, db: Session = Depends(get_db),
+                  actor: str = Depends(operator_actor)):
     """New version of the portfolio limits (unapproved). The old version stays for audit."""
     current = active_limits(db)
     if current is None:
@@ -106,7 +104,7 @@ def change_limits(body: LimitsIn, db: Session = Depends(get_db), actor: str = De
 
 @router.post("/limits/{setting_id}/approve")
 def approve_limits(setting_id: int, db: Session = Depends(get_db),
-                   actor: str = Depends(_actor)):
+                   actor: str = Depends(operator_actor)):
     row = db.get(RiskSetting, setting_id)
     if row is None or not row.is_active:
         raise HTTPException(404, "no active risk limits with that id")

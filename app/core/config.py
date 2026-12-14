@@ -51,11 +51,25 @@ class Settings(BaseSettings):
     # A RESERVED reservation with no trade after this many minutes is released.
     reservation_timeout_min: int = Field(5, ge=1)
 
+    # Dashboard / API login (Phase 8). Keep auth on; turning it off makes every request an
+    # operator - only for tests.
+    auth_enabled: bool = True
+    secret_key: str | None = None        # signs sessions; generated into data/ if empty
+    session_hours: int = Field(12, ge=1, le=168)
+
     # Execution (Phase 6)
     magic_number: int = 515001                 # marks this system's orders in MT5
     order_verify_attempts: int = Field(6, ge=1)
     order_verify_delay_s: float = Field(0.5, ge=0)
     submitted_timeout_min: int = Field(3, ge=1)   # SUBMITTED without a position -> FAILED
+
+    # News (Phase 7). Provider: "csv" for now; a licensed feed adapter plugs in here.
+    news_provider: str | None = None
+    news_csv_path: str | None = None
+    news_refresh_min: int = Field(15, ge=1)
+    # With a provider configured, new entries are blocked if the calendar has not refreshed
+    # successfully for this long (no data is not the same as no news).
+    news_max_age_hours: float = Field(6, gt=0)
 
     news_blackout_before_min: int = Field(30, ge=0)
     news_blackout_after_min: int = Field(30, ge=0)
@@ -69,6 +83,12 @@ class Settings(BaseSettings):
     mt5_connect_timeout_ms: int = Field(60_000, ge=5_000)
     # false: workers only attach to a terminal you have opened; true: they start it themselves.
     mt5_auto_launch: bool = False
+
+    # Alerts (app/services/alerts.py): always logs/alerts.log; optionally a Windows desktop
+    # notification and/or a JSON POST {"text": ...} to a webhook you control.
+    alert_desktop: bool = False
+    alert_webhook_url: str | None = None
+    alert_check_s: int = Field(30, ge=5)
 
     def terminal_path(self, broker_code: str) -> str | None:
         return {"RCG": self.rcg_mt5_terminal_path,

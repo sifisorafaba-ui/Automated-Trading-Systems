@@ -1,4 +1,75 @@
-# Architecture and database design (Phases 1–6)
+# Architecture and database design (Phases 1–10)
+
+## Phase 10 additions: validation, operations and readiness
+
+* `app/validation/forward.py`: the demo forward-test report. It covers:
+  * closed demo trades in R, with the backtest's statistics and consistency against the latest backtest;
+  * execution quality: slippage, stop-confirmation time, partial fills, rejections, emergency closes, risk per trade, duplicate tickets;
+  * the signal funnel;
+  * **parity**: the Stage A replay run over the same period, matched signal by signal against what the live worker produced. Replay-only signals during worker downtime are separated out.
+* `app/validation/readiness.py`: spec 13.1 checklist plus operations and security checks (PASS / FAIL / PENDING / WARN with evidence), also served at `GET /validation/readiness` and on the dashboard Validation page. It never enables anything.
+* `app/services/alerts.py`: run by the supervisor. It alerts on critical audit events, worker exits, silent accounts while markets are open, and database outages. Alerts go to `logs/alerts.log`, plus optional desktop notifications and a webhook.
+* `scripts/backup_db.ps1` / `restore_db.ps1`: verified `pg_dump` archives with rotation; a guarded restore.
+* `app/news/providers/official_us.py`: the economic calendar from official US agency schedules (BLS/BEA iCalendar and release pages, Census, FOMC). It uses curated impacts, a per-source 6-hour cache with fallback, and can be combined with the CSV provider (`NEWS_PROVIDER=official,csv`).
+* `docs/OPERATIONS.md`: runbook for daily operation, emergency stop, recovery and Windows VPS deployment.
+
+## Phase 9 additions: backtesting and validation
+
+* `app/backtest/history.py`: read-only backfill from the terminals, month by month (`copy_rates_range`),
+  through the same bar validation and server-time conversion as live data.
+* Stage A `app/backtest/signals.py`: bar-by-bar replay on completed bars only, the live
+  1,500-bar analysis window, lazy cached analyses (M15/M5 are analysed only when D1/H4/H1
+  agree), several strategy variants per pass, results cached in `data/backtests/signals`.
+  The strategy now checks freshness and HTF alignment before touching M15/M5 analyses (same
+  decisions; order of evaluation only).
+* Stage B `app/backtest/simulator.py`: next-bar-open fills, spread on the ask side, slippage,
+  gap fills, stop-first on ambiguous bars, broker tick value sizing, commission, swap (MT5
+  swap modes points/currency/deposit; triple on rollover3days), the live risk rules, and
+  break-even / ATR trailing.
+* `app/backtest/metrics.py`: expectancy with a 95% bootstrap interval and t-statistic,
+  profit factor, drawdown, streaks, breakdowns, and a cautious plain-language verdict.
+* `app/backtest/run.py`: in-sample / out-of-sample split (variant chosen on in-sample only,
+  min 30 trades), walk-forward folds, reports in `reports/backtest-acc<id>-<time>/`.
+* Limits: tick value uses today's USD/ZAR rate; the bar spread is MT5's recorded spread;
+  news blackouts are not applied historically (no historical calendar).
+
+## Phase 8 additions: dashboard and login
+
+* Login (`app/api/auth.py`, `app/auth/`): users table (migration 0006) with scrypt password
+  hashes; HMAC-signed session tokens in an HttpOnly, SameSite=Strict cookie (or a Bearer token
+  for scripts); roles `viewer` (read) and `operator` (every endpoint that changes state).
+  Users are re-read on each request; 5 failed logins lock a username for 5 minutes; every
+  change is audited under the username. `/health` and `/auth/login` are the only public routes.
+* Dashboard endpoints (`app/api/dashboard.py`): `/dashboard/overview`, `/dashboard/market`,
+  `/trades`, `/trades/performance`, `/system/status`, `/audit`. The trade monitor stores each
+  open position's live price and P/L so the dashboard never talks to MT5.
+* React dashboard (`dashboard/`, Vite + TypeScript, TradingView Lightweight Charts), built into
+  `dashboard/dist` and served by the API at `/dashboard/`. Polls every 5–30 s.
+* Deposits/withdrawals (migration 0007, `account_snapshots.cash_flow_today`): the worker sums
+  MT5 balance/credit/correction/bonus deals since UTC midnight; daily loss is measured from
+  start-of-day equity plus that, so a top-up can't hide a loss or a withdrawal fake one.
+  Drawdown from peak is still affected by withdrawals.
+* `scripts/start_trading.ps1`: starts Docker, the database, workers and API in their own
+  windows so closing an editor/terminal tab no longer stops trading.
+
+## Phase 7 additions: economic calendar and news blackouts
+
+* `app/news/classify.py`: impact normalised (High/3/***/bull3 → high …); category from the
+  title (rates, central_bank, inflation, employment, growth, other); affected instruments (any
+  USD event → XAUUSD, US30, NAS100; non-USD only if about gold; provider tags kept); blackout
+  window = max(risk limits' before/after, category minimum: rates/central bank 30/60,
+  jobs/inflation 30/45).
+* `app/news/service.py`: upsert by (provider, event id) so reschedules and released actuals
+  update; `blackout()` (HIGH impact only); `upcoming()`; `context()` (next high-impact event,
+  blackout state) — saved into each signal's decision inputs.
+* Providers: `NewsProvider.fetch_calendar(start, end)`. Implemented: CSV (`providers/csv_file.py`)
+  and manual API/CLI import. A licensed feed (Investing.com licence or other) is one more class.
+  No scraping.
+* `app/news/worker.py`: refresh loop, started by the supervisor when `NEWS_PROVIDER` is set.
+* Risk gate `news_blackout` now uses the service; with a provider configured it also blocks
+  entries when the calendar has not refreshed for `NEWS_MAX_AGE_HOURS` (no data ≠ no news).
+* API: `GET /news/upcoming`, `GET /news/status`, `POST /news/events`. Times are stored and
+  compared in UTC and shown in local time as well.
 
 ## Phase 6 additions: execution and trade monitoring
 

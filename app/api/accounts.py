@@ -3,11 +3,12 @@
 from datetime import datetime
 from decimal import Decimal
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.api.auth import operator_actor
 from app.db.session import get_db
 from app.domain import (
     AccountMode,
@@ -64,10 +65,6 @@ class SymbolIn(BaseModel):
     symbol: str = Field(min_length=1, max_length=50, pattern=r"^[A-Za-z0-9._#\-+]+$")
 
 
-def _actor(x_operator: str | None = Header(default=None)) -> str:
-    return x_operator or "local-operator"
-
-
 def _account(db: Session, account_id: int) -> TradingAccount:
     acc = db.get(TradingAccount, account_id)
     if acc is None:
@@ -112,7 +109,7 @@ def list_symbols(account_id: int, db: Session = Depends(get_db)):
 
 @router.put("/{account_id}/symbols/{instrument}", response_model=SymbolOut)
 def set_symbol(account_id: int, instrument: CanonicalInstrument, body: SymbolIn,
-               db: Session = Depends(get_db), actor: str = Depends(_actor)):
+               db: Session = Depends(get_db), actor: str = Depends(operator_actor)):
     """Pin the broker symbol for an instrument. The worker validates it against the terminal
     on its next cycle and fills in the contract specification."""
     _account(db, account_id)
@@ -142,7 +139,7 @@ def set_symbol(account_id: int, instrument: CanonicalInstrument, body: SymbolIn,
 
 @router.delete("/{account_id}/symbols/{instrument}", status_code=204)
 def clear_manual_symbol(account_id: int, instrument: CanonicalInstrument,
-                        db: Session = Depends(get_db), actor: str = Depends(_actor)):
+                        db: Session = Depends(get_db), actor: str = Depends(operator_actor)):
     """Return an instrument to automatic discovery on the worker's next cycle."""
     _account(db, account_id)
     inst = _instrument(db, instrument)
@@ -164,7 +161,7 @@ class EnabledIn(BaseModel):
 
 @router.put("/{account_id}/trading")
 def set_account_trading(account_id: int, body: EnabledIn, db: Session = Depends(get_db),
-                        actor: str = Depends(_actor)):
+                        actor: str = Depends(operator_actor)):
     """Per-broker switch. Automated trading also needs the global controls and .env key."""
     acc = _account(db, account_id)
     if body.enabled and not acc.is_active:
@@ -179,7 +176,7 @@ def set_account_trading(account_id: int, body: EnabledIn, db: Session = Depends(
 
 @router.put("/{account_id}/symbols/{instrument}/trading")
 def set_symbol_trading(account_id: int, instrument: CanonicalInstrument, body: EnabledIn,
-                       db: Session = Depends(get_db), actor: str = Depends(_actor)):
+                       db: Session = Depends(get_db), actor: str = Depends(operator_actor)):
     """Per-instrument switch on one account."""
     _account(db, account_id)
     inst = _instrument(db, instrument)

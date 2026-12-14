@@ -106,30 +106,38 @@ class MtfPriceActionStrategy:
     def evaluate(self, view: MultiTimeframeView, ctx: SymbolContext, now: datetime,
                  parameters: dict | None = None) -> SignalCandidate | NoTrade:
         p = {**self.p, **(parameters or {})}
+        # `a` may be lazy (backtests): M15/M5 analyses are only touched after the HTF check.
         a = view.by_timeframe
-        m15_a, m5_a, h1_a = a[Timeframe.M15], a[Timeframe.M5], a[Timeframe.H1]
+
+        def as_of(tf: Timeframe):
+            f = view.frames.get(tf)
+            return f.index[-1] if f is not None and len(f) else a[tf].as_of
+
+        h1_a = a[Timeframe.H1]
         base = {"rules_version": RULES_VERSION, "htf": {
             "d1": a[Timeframe.D1].bias.value, "h4": a[Timeframe.H4].bias.value,
             "h1": h1_a.bias.value, "combined": view.htf_bias.value, "reason": view.reason},
-            "as_of": {tf.value: _ts(a[tf].as_of) for tf in Timeframe}}
+            "as_of": {tf.value: _ts(as_of(tf)) for tf in Timeframe}}
 
         # 1. data
         if p["require_fresh_data"]:
             stale = [tf.value for tf in Timeframe
-                     if not is_fresh(a[tf].as_of, tf, now, server_offset_min=ctx.server_offset_min,
+                     if not is_fresh(as_of(tf), tf, now, server_offset_min=ctx.server_offset_min,
                                      dst_rule=ctx.dst_rule)]
             if stale:
                 return NoTrade("stale_data", "data", {**base, "stale": stale})
+
+        # 2. htf
+        if not view.aligned:
+            return NoTrade("htf_not_aligned", "htf", base)
+
+        m15_a, m5_a = a[Timeframe.M15], a[Timeframe.M5]
         atr_m15 = m15_a.indicators.get("atr14")
         atr_h1 = h1_a.indicators.get("atr14")
         frames_ok = all(not view.frames[tf][["open", "high", "low", "close"]].iloc[-1].isna().any()
                         for tf in (Timeframe.M15, Timeframe.M5))
         if not atr_m15 or not atr_h1 or not frames_ok:
             return NoTrade("insufficient_data", "data", base)
-
-        # 2. htf
-        if not view.aligned:
-            return NoTrade("htf_not_aligned", "htf", base)
         direction = Direction.BUY if view.htf_bias is Bias.BULLISH else Direction.SELL
         buy = direction is Direction.BUY
         sign = 1.0 if buy else -1.0

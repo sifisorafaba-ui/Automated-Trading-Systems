@@ -19,12 +19,14 @@ import sys
 import threading
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.analysis.service import analyze_if_stale, engine_from_db
 from app.brokers.interfaces import AccountSnapshot, BrokerAdapter, BrokerError
+from app.brokers.mt5_adapter import TerminalNotRunning
 from app.brokers.symbols import SYMBOL_TRADE_MODE_DISABLED, discover
 from app.core.config import Settings
 from app.domain import (
@@ -39,7 +41,7 @@ from app.domain import (
 )
 from app.execution.engine import ExecutionEngine
 from app.execution.monitor import TradeMonitor
-from app.market_data.servertime import offset_at, rule_for, standard_offset
+from app.market_data.servertime import offset_at, rule_for, server_to_utc, standard_offset
 from app.market_data.service import TF_SECONDS, bar_problem
 from app.models import (
     AccountSnapshot as AccountSnapshotRow,
@@ -93,6 +95,7 @@ class BrokerWorker:
         self._last_eval: dict[int, datetime] = {}       # broker_symbol_id -> M5 bar evaluated
         self._last_decision: dict[int, str] = {}        # broker_symbol_id -> last outcome
         self._trade_allowed: bool | None = None          # terminal Algo Trading state
+        self._cash_flow: tuple | None = None             # (day, fetched_at, amount)
         self.risk = RiskEngine(settings)
         self.execution = ExecutionEngine(settings, self.risk)
         self.monitor = TradeMonitor(settings)
@@ -131,7 +134,13 @@ class BrokerWorker:
             self._set_status(ConnectionStatus.BLOCKED, str(exc))
             return ConnectionStatus.BLOCKED
         except Exception as exc:  # BrokerError, DB errors, unexpected terminal states
-            log.exception("%s worker cycle failed", self.broker_code)
+            if isinstance(exc, TerminalNotRunning):
+                # Expected while the operator has the terminal closed: no traceback, and
+                # nothing to shut down (we never initialised it).
+                if self._status is not ConnectionStatus.DISCONNECTED:
+                    log.warning("%s: %s", self.broker_code, exc)
+            else:
+                log.exception("%s worker cycle failed", self.broker_code)
             self._drop_connection()
             self.failures += 1
             self._set_status(ConnectionStatus.DISCONNECTED, f"{type(exc).__name__}: {exc}")
@@ -236,7 +245,33 @@ class BrokerWorker:
         db.add(AccountSnapshotRow(
             account_id=account.id, taken_at=self.now(), balance=snap.balance,
             equity=snap.equity, margin=snap.margin, margin_free=snap.margin_free,
-            margin_level=snap.margin_level, profit=snap.profit))
+            margin_level=snap.margin_level, profit=snap.profit,
+            cash_flow_today=self._cash_flow_today(account)))
+
+    def _cash_flow_today(self, account: TradingAccount) -> Decimal | None:
+        """Net deposits/withdrawals since UTC midnight, refreshed at most every 5 minutes."""
+        now = self.now()
+        midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        cached = self._cash_flow
+        if cached and cached[0] == midnight and now - cached[1] < timedelta(minutes=5):
+            return cached[2]
+        try:
+            rule = rule_for(account.broker)
+            std = account.server_utc_offset_min or 0
+            # MT5 history filters and returns broker server time; widen, then filter in UTC.
+            lo = midnight + timedelta(minutes=offset_at(std, rule, midnight)) - timedelta(hours=2)
+            hi = now + timedelta(minutes=offset_at(std, rule, now)) + timedelta(hours=2)
+            total = Decimal(0)
+            for epoch, amount in self.adapter.cash_flows(lo.replace(tzinfo=None),
+                                                         hi.replace(tzinfo=None)):
+                t = server_to_utc(datetime.fromtimestamp(epoch, UTC), std, rule)
+                if t >= midnight:
+                    total += amount
+        except Exception:      # unknown is better than wrong; daily loss then uses equity only
+            log.exception("%s: could not read cash flows", self.broker_code)
+            return cached[2] if cached and cached[0] == midnight else None
+        self._cash_flow = (midnight, now, total)
+        return total
 
     def _refresh_symbols(self, db: Session) -> None:
         available = self.adapter.all_symbols()

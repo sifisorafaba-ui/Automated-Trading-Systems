@@ -41,7 +41,6 @@ from app.domain import (
     AuditCategory,
     CanonicalInstrument,
     Direction,
-    NewsImpact,
     ReservationStatus,
     Severity,
     SignalStatus,
@@ -51,10 +50,10 @@ from app.models import (
     AccountSnapshot as SnapshotRow,
 )
 from app.models import (
+    AuditEvent,
     Broker,
     BrokerSymbol,
     Instrument,
-    NewsEvent,
     RiskDecision,
     RiskReservation,
     RiskSetting,
@@ -63,6 +62,7 @@ from app.models import (
     TradingControl,
     TradingSignal,
 )
+from app.news.service import blackout as news_blackout
 from app.risk.sizing import SizingRejected, size_position
 from app.services.reporting import audit
 
@@ -150,7 +150,15 @@ def account_state(db: Session, account: TradingAccount, now: datetime,
     first_today = db.scalar(select(SnapshotRow).where(SnapshotRow.account_id == account.id,
                                                       SnapshotRow.taken_at >= midnight)
                             .order_by(SnapshotRow.taken_at).limit(1))
-    day_start = (before or first_today).equity if (before or first_today) else equity
+    # Deposits/withdrawals today are not trading P/L: move the starting point by them.
+    cf_now = (latest.cash_flow_today or Decimal(0)) if latest is not None and \
+        _utc(latest.taken_at) >= midnight else Decimal(0)
+    if before is not None:
+        day_start = before.equity + cf_now
+    elif first_today is not None:
+        day_start = first_today.equity + cf_now - (first_today.cash_flow_today or Decimal(0))
+    else:
+        day_start = equity
     peak = db.scalar(select(func.max(SnapshotRow.equity))
                      .where(SnapshotRow.account_id == account.id))
     peak = max(_d(peak), _d(equity)) if peak is not None and equity is not None else equity
@@ -339,19 +347,24 @@ class RiskEngine:
             return Gate(False, "signal already has a reservation")
         return Gate(True, None, {"age_s": age.total_seconds()})
 
-    @staticmethod
-    def _news(db, instrument, limits, now) -> Gate:
-        lo = now - timedelta(minutes=limits.news_blackout_after_min)
-        hi = now + timedelta(minutes=limits.news_blackout_before_min)
-        events = db.scalars(select(NewsEvent).where(
-            NewsEvent.impact == NewsImpact.HIGH, NewsEvent.scheduled_at.between(lo, hi))).all()
-        hits = [e for e in events if e.currency == "USD"
-                or instrument.code.value in (e.affected_instruments or [])]
-        if hits:
-            e = hits[0]
-            return Gate(False, f"news blackout: {e.title} at {_utc(e.scheduled_at):%H:%M} UTC",
-                        {"event_id": e.id})
-        return Gate(True, None, {"window": [lo, hi], "events_checked": len(events)})
+    def _news(self, db, instrument, limits, now) -> Gate:
+        if self.s.news_provider:
+            last = db.scalar(select(func.max(AuditEvent.occurred_at)).where(
+                AuditEvent.action.in_(("calendar_refreshed", "calendar_imported"))))
+            age_h = (now - _utc(last)).total_seconds() / 3600 if last else None
+            if age_h is None or age_h > self.s.news_max_age_hours:
+                return Gate(False, "economic calendar is stale (last refresh "
+                            + (f"{age_h:.1f} h ago" if age_h is not None else "never")
+                            + f", max {self.s.news_max_age_hours} h); no entries without news",
+                            {"provider": self.s.news_provider})
+        b = news_blackout(db, instrument.code.value, now, limits.news_blackout_before_min,
+                          limits.news_blackout_after_min)
+        if b.blocked:
+            return Gate(False, b.reason, {"event_id": b.event_id,
+                                          "window_min": list(b.window_min)})
+        return Gate(True, None, {"provider": self.s.news_provider,
+                                 "note": None if self.s.news_provider else
+                                 "no news provider configured: imported events only"})
 
     @staticmethod
     def _open_trades(db, account, instrument, limits, portfolio) -> Gate:

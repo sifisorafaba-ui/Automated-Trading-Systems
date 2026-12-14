@@ -49,6 +49,8 @@ ORDER_FILLING_FOK, ORDER_FILLING_IOC, ORDER_FILLING_RETURN = 0, 1, 2
 SYMBOL_FILLING_FOK, SYMBOL_FILLING_IOC = 1, 2        # bits of symbol_info().filling_mode
 RETCODE_OK = {10008, 10009, 10010}                    # placed, done, done partially
 COMMENT_MAX = 31                                      # MT5 truncates longer comments
+# DEAL_TYPE_BALANCE, CREDIT, CORRECTION, BONUS: money in/out that is not trading P/L.
+CASH_FLOW_TYPES = {2, 3, 5, 6}
 
 # Offsets outside this range are not real timezones; reject them.
 _MIN_OFFSET_MIN, _MAX_OFFSET_MIN = -12 * 60, 14 * 60
@@ -239,6 +241,23 @@ class MT5Adapter:
             ))
         return out
 
+    def bars_range(self, symbol: str, timeframe: Timeframe, start_server: datetime,
+                   end_server: datetime, server_offset_min: int,
+                   dst_rule: str = "none") -> list[Bar]:
+        """Bars opening between two broker-server times (for history backfill), in UTC.
+        Times are passed tz-aware so the library doesn't apply the PC's local time zone."""
+        rates = self.mt5.copy_rates_range(symbol, self._tf[timeframe],
+                                          start_server.replace(tzinfo=UTC),
+                                          end_server.replace(tzinfo=UTC))
+        if rates is None:
+            raise BrokerError(f"copy_rates_range({symbol}, {timeframe}) failed: "
+                              f"{self.mt5.last_error()}")
+        return [Bar(open_time=server_to_utc(datetime.fromtimestamp(int(r["time"]), UTC),
+                                            server_offset_min, dst_rule),
+                    open=_d(r["open"]), high=_d(r["high"]), low=_d(r["low"]),
+                    close=_d(r["close"]), tick_volume=int(r["tick_volume"]),
+                    spread_points=int(r["spread"])) for r in rates]
+
     # ---- read-only calculators (used by the risk engine later) ------------------------
     def _order_type(self, direction: Direction) -> int:
         return self.mt5.ORDER_TYPE_BUY if direction is Direction.BUY else self.mt5.ORDER_TYPE_SELL
@@ -301,6 +320,15 @@ class MT5Adapter:
                            entry=d.entry, reason=d.reason, price=_d(d.price),
                            volume=_d(d.volume), profit=_d(d.profit),
                            commission=_d(d.commission), swap=_d(d.swap)) for d in raw]
+
+    def cash_flows(self, since_server: datetime,
+                   until_server: datetime) -> list[tuple[int, Decimal]]:
+        """(server epoch, amount) of non-trading balance deals: deposits/withdrawals,
+        credits, corrections, bonuses. Arguments and times are broker server time."""
+        raw = self.mt5.history_deals_get(since_server, until_server)
+        if raw is None:
+            raise BrokerError(f"history_deals_get failed: {self.mt5.last_error()}")
+        return [(d.time, _d(d.profit)) for d in raw if getattr(d, "type", None) in CASH_FLOW_TYPES]
 
     # ---- order placement --------------------------------------------------------------
     def _guard(self) -> None:

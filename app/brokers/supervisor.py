@@ -34,10 +34,14 @@ class _Child:
 
 class Supervisor:
     def __init__(self, commands: dict[str, list[str]], clock: Callable[[], float] = time.monotonic,
-                 min_backoff: float = MIN_BACKOFF_S, max_backoff: float = MAX_BACKOFF_S):
+                 min_backoff: float = MIN_BACKOFF_S, max_backoff: float = MAX_BACKOFF_S,
+                 on_exit: Callable[[str, int], None] | None = None,
+                 on_tick: Callable[[], None] | None = None, tick_every: float = 30.0):
         self.children = {n: _Child(n, c, backoff=min_backoff) for n, c in commands.items()}
         self.clock = clock
         self.min_backoff, self.max_backoff = min_backoff, max_backoff
+        self.on_exit, self.on_tick, self.tick_every = on_exit, on_tick, tick_every
+        self._next_tick = 0.0
 
     def start(self) -> None:
         for child in self.children.values():
@@ -62,11 +66,22 @@ class Supervisor:
                 log.error("%s exited with code %s; restarting in %.0fs", child.name, code,
                           child.backoff)
                 child.proc = None
+                if self.on_exit:
+                    try:
+                        self.on_exit(child.name, code)
+                    except Exception:
+                        log.exception("exit callback failed")
                 child.restart_at = now + child.backoff
                 child.backoff = min(child.backoff * 2, self.max_backoff)
             elif now >= child.restart_at:
                 child.restarts += 1
                 self._spawn(child)
+        if self.on_tick and now >= self._next_tick:
+            self._next_tick = now + self.tick_every
+            try:
+                self.on_tick()
+            except Exception:       # alerting must never take the supervisor down
+                log.exception("supervisor tick failed")
 
     def stop(self, timeout: float = 15.0) -> None:
         for child in self.children.values():
@@ -105,6 +120,8 @@ def worker_commands() -> dict[str, list[str]]:
             log.warning("%s: terminal not found at %s; skipped", broker, path)
             continue
         cmds[broker] = [sys.executable, "-m", "app.brokers.worker", "--broker", broker]
+    if settings.news_provider:
+        cmds["NEWS"] = [sys.executable, "-m", "app.news.worker"]
     return cmds
 
 
@@ -118,7 +135,12 @@ def main() -> int:
     if not cmds:
         log.error("no MT5 terminals configured/found; set *_MT5_TERMINAL_PATH in .env")
         return 2
-    Supervisor(cmds).run()
+    from app.db.session import SessionLocal
+    from app.services.alerts import AlertMonitor, Notifier
+
+    alerts = AlertMonitor(Notifier(s), SessionLocal)
+    Supervisor(cmds, on_exit=alerts.worker_exited, on_tick=alerts.tick,
+               tick_every=s.alert_check_s).run()
     return 0
 
 

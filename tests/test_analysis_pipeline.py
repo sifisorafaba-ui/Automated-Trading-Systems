@@ -76,7 +76,9 @@ def test_market_api(db, client):
     assert c["bars"][0]["time"] < c["bars"][-1]["time"]
 
     q = client.get(f"/market/{acc.id}/US30/quality", params={"timeframe": "H1"}).json()
-    assert q["bars"] == 3000 and q["invalid_bars"] == [] and q["misaligned"] == 0
+    from app.brokers.worker import INITIAL_BARS
+    assert q["bars"] == INITIAL_BARS[Timeframe.H1]
+    assert q["invalid_bars"] == [] and q["misaligned"] == 0
 
     assert "active" in client.get("/market/sessions").json()
     assert client.get(f"/market/{acc.id}/NAS100/analysis").status_code == 200
