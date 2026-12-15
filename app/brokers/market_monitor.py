@@ -59,6 +59,8 @@ class MarketMetrics:
     sync_ms: deque = field(default_factory=lambda: deque(maxlen=WINDOW))
     # seconds from a bar's close to it being stored, per timeframe
     detect_s: dict[str, deque] = field(default_factory=dict)
+    # seconds from an M5 bar's close to the strategy's decision on it
+    decide_s: deque = field(default_factory=lambda: deque(maxlen=WINDOW))
     bars_stored: int = 0
     fetches: int = 0
     misses: int = 0
@@ -84,6 +86,8 @@ class MarketMetrics:
             "detect_s": {tf: {"n": len(v), "p50": p(v, .5), "p95": p(v, .95),
                               "max": round(max(v), 3)}
                          for tf, v in self.detect_s.items() if v},
+            "decide_s": {"n": len(self.decide_s), "p50": p(self.decide_s, .5),
+                         "p95": p(self.decide_s, .95)},
             "bars_stored": self.bars_stored, "fetches": self.fetches, "misses": self.misses,
             "tick_errors": self.tick_errors,
         }
@@ -116,6 +120,11 @@ class MarketMonitor:
                 st.tick, st.stale, st.misses = old.tick, old.stale, old.misses
             keep[bs_id] = st
         self.symbols = keep
+
+    def last_m5(self) -> dict[int, datetime]:
+        """Open time of the newest stored M5 bar per broker symbol, as last seen by poll()."""
+        return {i: t for i, st in self.symbols.items()
+                if (t := st.last_open.get(Timeframe.M5)) is not None}
 
     def latest_ticks(self) -> dict[str, MarketTick]:
         return {s.symbol: s.tick for s in self.symbols.values() if s.tick is not None}
@@ -203,7 +212,9 @@ class MarketMonitor:
                         for tf, v in s["detect_s"].items()) or "none yet"
         return (f"market: poll p50 {s['poll_ms_p50']}ms p95 {s['poll_ms_p95']}ms; "
                 f"tick call p95 {s['tick_call_ms_p95']}ms; tick age {ages}; "
-                f"bar close->stored {det}; fetches {s['fetches']} misses {s['misses']} "
+                f"bar close->stored {det}; M5 close->decision p50 {s['decide_s']['p50']}s "
+                f"p95 {s['decide_s']['p95']}s (n={s['decide_s']['n']}); "
+                f"fetches {s['fetches']} misses {s['misses']} "
                 f"tick errors {s['tick_errors']}")
 
 

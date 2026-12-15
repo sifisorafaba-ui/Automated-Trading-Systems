@@ -19,8 +19,8 @@ Approved direction (plan section 1):
 | 0 — Baseline | **COMPLETE** (14 Dec 2026) | Repository = ZIP (1,144 files identical). Versions and configuration recorded. DB backup `backups/trading-20261214-194954.dump`. 287 tests passing. Latency measured. README corrected. Branch `redesign/phase-1-market-monitoring`, commit `ed64567`. |
 | 1 — Market monitoring | **COMPLETE** (15 Dec 2026) | Commit `49ba9c1`. 303 tests pass. Live run on both demo terminals, 07:40–08:12 UTC: M5 close→stored median 1.27 s (was about 280 s), no duplicate, rejected or missing bars. See session record 3, including a 5-minute RCG server outage during the run. |
 | 2 — Incremental analysis | **COMPLETE** (15 Dec 2026), not yet on the live workers | 314 tests pass. 3,600 real M5 steps replayed across six symbols: cached and full evaluation identical at every step. Evaluation about 300 ms → 107 ms in that replay. See session record 4. |
-| 3 — Strict strategy integration | IN PROGRESS | Branch `redesign/phase-3-strict-on-bar-close`. |
-| 4 — Early-entry strategy | NOT STARTED | |
+| 3 — Strict strategy integration | **COMPLETE** (15 Dec 2026), not yet on the live workers | Strict strategy evaluated on each completed M5 bar; rules unchanged. 338 tests pass. Old and new workers compared on 4,167 decisions: 169 of 169 signals identical, 9 decisions differ and all 9 are refusals at the daily break. See session record 5. |
+| 4 — Early-entry strategy | IN PROGRESS | Branch `redesign/phase-4-early-entry`. Starts with M1/tick history. |
 | 5 — Arbitration/risk/execution | NOT STARTED | |
 | 6 — Dashboard/metrics | NOT STARTED | |
 | 7 — Demo validation/release | NOT STARTED | |
@@ -29,15 +29,15 @@ Approved direction (plan section 1):
 
 | Field | Value |
 |---|---|
-| Current phase | Phase 3 — Strict strategy on the faster pipeline |
-| Current task | Evaluate the unchanged strict strategy as soon as a completed M5 bar is stored. |
-| Last completed task | Phase 2 (session record 4). |
+| Current phase | Phase 4 — Early-entry strategy |
+| Current task | Establish what M1/tick history each broker provides, then define triggers. |
+| Last completed task | Phase 3 (session record 5). |
 | Last test run | 15 Dec 2026, full suite and `ruff check app tests` |
-| Test result | 314 passed, 0 failed (225 s); ruff clean |
+| Test result | 338 passed, 0 failed (312 s); ruff clean |
 | Current branch / commit | Phases 2–3 are built in the worktree `C:\dev\ats-phase2`. The live workers run Phase 1 from `C:\dev\Automated-Trading-System`. |
 | Files changed in latest session | see session record 2 |
-| Known blockers | None. |
-| Next exact action | Phase 3 code, tests and decision parity; then operator approval before the live workers are switched. |
+| Known blockers | Operator approval is needed to switch the live workers from Phase 1 to Phase 3. Phase 4 does not depend on it. |
+| Next exact action | Download M1 history for the backtest period; write down the trigger, expiry and invalidation rules before testing any of them. |
 | Last updated | 15 December 2026 (session 3) |
 
 ## Phase 0 evidence
@@ -239,3 +239,43 @@ five frames compared at each step):
 
 Known limit: editing bar prices directly in SQL does not change the fingerprint. Restart the
 worker after doing that. The application itself only inserts or deletes bars.
+
+### Session record 5 — 15 December 2026
+
+| Field | Record |
+|---|---|
+| Phase / task | Phase 3 — strict strategy on the faster pipeline |
+| Objective | Evaluate the unchanged strict strategy as soon as an M5 bar closes. |
+| Files changed | `app/brokers/worker.py`, `app/brokers/market_monitor.py`, `app/market_data/service.py` (`bar_missing`), `app/core/config.py`, `.env.example`, `tests/test_bar_close_strategy.py` (new). No change to `app/strategies`, `app/risk`, `app/execution` or `app/backtest`. |
+| Tests/commands executed | `pytest -q` (full); `ruff check app tests`; old and new worker run over stored bars through a simulated terminal |
+| Test results | 338 passed, 0 failed. Comparison below. |
+| Remaining work | Live switch (operator decision) and live measurement of close→decision. Phases 4–7. |
+
+What was implemented:
+1. After each fast poll, any symbol whose newest stored M5 bar has not been evaluated is analysed and evaluated. The 300 s cycle remains as fallback. Each bar is evaluated once.
+2. The evaluation waits until the M5 bar is complete and every weekday bar of the other timeframes that closed with it is stored (`bar_missing`, counted in broker server time). After 2 minutes it goes ahead, and the strategy's own freshness check refuses to trade (`stale_data`).
+3. An evaluation that raises is retried by the 300 s cycle only, not every second.
+4. M5 close→decision time is in the `market:` log line.
+5. `STRATEGY_ON_BAR_CLOSE=false` restores the previous timing.
+
+Comparison (`BrokerWorker` old and new settings, same stored bars, HTF bars delivered 3–5 s late):
+
+| Broker | Period | Decisions | Different | Signals old / new / same |
+|---|---|---|---|---|
+| Exness | 13–15 Dec | 1,121 | 2 | 55 / 55 / 55 |
+| Exness | 1–3 Nov | 942 | 3 | 34 / 34 / 34 |
+| RCG | 13–15 Dec | 1,163 | 2 | 64 / 64 / 64 |
+| RCG | 1–3 Nov | 941 | 2 | 16 / 16 / 16 |
+
+All 9 differences are the 21:55 UTC bar before the daily break: ticks stop, the H1 bar is not
+fetched within 2 minutes, and the new worker answers `stale_data`. Neither worker signalled there.
+
+Found and fixed during verification: the first version counted due bars with `is_fresh()`, which
+steps in UTC and is an hour out across a DST change. It missed RCG's first H4 bar on 2 Nov 2026.
+
+Open finding, not changed: `is_fresh()` itself still has that error, and the strict strategy uses
+it. It matters for RCG on the Monday after a US clock change (next: 15 Mar 2027) if an H4 or D1
+bar is also late. Fixing it could only refuse trades, but it changes strict behaviour, so it
+needs operator approval (plan 4.1).
+
+Limit of this evidence: the close→decision time here is simulated. It must be measured live.

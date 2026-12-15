@@ -10,6 +10,8 @@ Two cadences (redesign Phase 1):
   completed-bar catch-up, analysis and strategy every WORKER_HISTORY_REFRESH_S.
 * Fast poll, every MARKET_POLL_S (MARKET_FAST_SYNC=true): latest tick per symbol and newly
   completed bars stored as soon as a tick shows they closed (app/brokers/market_monitor.py).
+  With STRATEGY_ON_BAR_CLOSE=true the strategy then runs on each new M5 bar, once every
+  timeframe due at that moment has arrived. The 300 s cycle remains the fallback.
   A failure here is logged and never skips the slow cycle or trade protection.
 
 Any broker failure marks the account DISCONNECTED and the worker retries with backoff; it
@@ -52,7 +54,7 @@ from app.domain import (
 from app.execution.engine import ExecutionEngine
 from app.execution.monitor import TradeMonitor
 from app.market_data.servertime import offset_at, rule_for, server_to_utc, standard_offset
-from app.market_data.service import TF_SECONDS, bar_problem
+from app.market_data.service import TF_SECONDS, bar_missing, bar_problem
 from app.models import (
     AccountSnapshot as AccountSnapshotRow,
 )
@@ -74,6 +76,9 @@ log = logging.getLogger(__name__)
 INITIAL_BARS = {Timeframe.D1: 1000, Timeframe.H4: 2000, Timeframe.H1: 3000,
                 Timeframe.M15: 5000, Timeframe.M5: 10000}
 SYMBOL_REFRESH = timedelta(hours=1)
+# How long a decision waits for the other timeframes closing with an M5 bar. Same as the
+# strategy's freshness grace: after it, a missing bar makes the strategy answer stale_data.
+BARS_WAIT = timedelta(minutes=2)
 BACKOFF_S = (5, 15, 30, 60)
 BLOCKED_RETRY_S = 300
 # Lower-case words that must appear in the terminal's company name. Override per broker in
@@ -104,6 +109,9 @@ class BrokerWorker:
         self._offset_warned = False
         self._last_eval: dict[int, datetime] = {}       # broker_symbol_id -> M5 bar evaluated
         self._last_decision: dict[int, str] = {}        # broker_symbol_id -> last outcome
+        self._failed_eval: dict[int, datetime] = {}     # M5 bar whose evaluation raised
+        self._on_close = settings.market_fast_sync and settings.strategy_on_bar_close
+        self._close_error_logged = False
         self._trade_allowed: bool | None = None          # terminal Algo Trading state
         self._cash_flow: tuple | None = None             # (day, fetched_at, amount)
         self.risk = RiskEngine(settings)
@@ -130,6 +138,8 @@ class BrokerWorker:
                 self._last_slow = now
             if self.settings.market_fast_sync:
                 self._poll_market()
+            if self._on_close:
+                self._decide_on_close()
             self.failures = 0
             return ConnectionStatus.CONNECTED
         except WorkerBlocked as exc:
@@ -204,6 +214,51 @@ class BrokerWorker:
             self._log_poll_error()
         except Exception:
             self._log_poll_error()
+
+    def _decide_on_close(self) -> None:
+        """Run the strategy for symbols whose newest M5 bar has not been evaluated. An
+        evaluation that raised is left to the 300 s cycle, so a bug can't repeat every second.
+        Errors are contained: the next cycle still starts with trade protection."""
+        due = [i for i, t in self.market.last_m5().items()
+               if t not in (self._last_eval.get(i), self._failed_eval.get(i))]
+        if not due:
+            return
+        try:
+            with self.Session() as db:
+                account = db.get(TradingAccount, self.account_id)
+                mappings = list(db.scalars(select(BrokerSymbol).where(BrokerSymbol.id.in_(due))
+                                           .order_by(BrokerSymbol.id)))
+                self._run_analysis(db, account, mappings)
+                self._run_strategy(db, account, mappings)
+                db.commit()
+            self._close_error_logged = False
+        except Exception:
+            if not self._close_error_logged:
+                log.exception("%s evaluation on bar close failed (300 s cycle still runs)",
+                              self.broker_code)
+                self._close_error_logged = True
+
+    def _bars_ready(self, db: Session, account: TradingAccount, bs_id: int,
+                    last_m5: datetime) -> bool:
+        """True when the M5 bar is complete and no timeframe is missing a bar that closed with
+        or before it. After BARS_WAIT it is True regardless: the strategy then refuses to trade
+        on the missing bar (stale_data) and says so."""
+        now = self.now()
+        closed = last_m5 + timedelta(seconds=TF_SECONDS[Timeframe.M5])
+        st = self.market.symbols.get(bs_id)
+        if st is not None and st.tick is not None:
+            now = max(now, st.tick.time_utc)         # this PC's clock may run slightly behind
+        if now < closed:
+            return False
+        if now > closed + BARS_WAIT:
+            return True
+        rule = rule_for(account.broker)
+        for tf in Timeframe:
+            last = db.scalar(select(func.max(Candle.open_time)).where(
+                Candle.broker_symbol_id == bs_id, Candle.timeframe == tf))
+            if bar_missing(last, tf, now, account.server_utc_offset_min or 0, rule):
+                return False
+        return True
 
     def _log_poll_error(self) -> None:
         if not self._poll_error_logged:         # once per failure streak, not every second
@@ -498,8 +553,13 @@ class BrokerWorker:
         for m in mappings:
             last_m5 = db.scalar(select(func.max(Candle.open_time)).where(
                 Candle.broker_symbol_id == m.id, Candle.timeframe == Timeframe.M5))
-            if last_m5 is None or self._last_eval.get(m.id) == last_m5:
+            if last_m5 is None:
                 continue
+            last_m5 = last_m5 if last_m5.tzinfo else last_m5.replace(tzinfo=UTC)
+            if self._last_eval.get(m.id) == last_m5:
+                continue
+            if self._on_close and not self._bars_ready(db, account, m.id, last_m5):
+                continue                     # looked at again on the next poll
             try:
                 with db.begin_nested():
                     ev = signals.evaluate(db, m, account, self.now(), self.analysis)
@@ -510,6 +570,9 @@ class BrokerWorker:
                     else:
                         self._shadow_risk(db, sig)
                 self._last_eval[m.id] = last_m5
+                lag = (self.now() - last_m5).total_seconds() - TF_SECONDS[Timeframe.M5]
+                if lag < TF_SECONDS[Timeframe.M5]:      # not a bar from before a restart
+                    self.market.metrics.decide_s.append(round(lag, 3))
                 outcome = signals.describe(ev.decision)
                 if self._last_decision.get(m.id) != outcome:
                     self._last_decision[m.id] = outcome
@@ -517,6 +580,7 @@ class BrokerWorker:
                           f"{m.symbol}: {outcome}", Severity.DEBUG, account_id=account.id,
                           stage=getattr(ev.decision, "stage", "signal"))
             except Exception as exc:
+                self._failed_eval[m.id] = last_m5
                 log.exception("strategy failed for %s", m.symbol)
                 audit(db, AuditCategory.SIGNAL, self._source, "strategy_failed",
                       f"{m.symbol}: {type(exc).__name__}: {exc}", Severity.ERROR,

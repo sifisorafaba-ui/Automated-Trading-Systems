@@ -1,5 +1,11 @@
 # Architecture and database design (Phases 1–10)
 
+## Redesign Phase 3: strict strategy on bar close
+
+After each fast poll the worker evaluates any symbol with a new completed M5 bar, once every
+other timeframe that closed at the same moment has arrived (`_decide_on_close`, `_bars_ready`).
+The 300 s cycle is the fallback. `STRATEGY_ON_BAR_CLOSE=false` restores the previous timing.
+
 ## Redesign Phase 2: incremental analysis
 
 `app/analysis/cache.py` reuses a timeframe's frame and analysis only while a fingerprint of the

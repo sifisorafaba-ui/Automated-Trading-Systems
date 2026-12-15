@@ -93,6 +93,10 @@ class Settings(BaseSettings):
     # Reuse frames and analyses of timeframes whose stored bars have not changed (redesign
     # Phase 2, app/analysis/cache.py). false = reload and re-analyse everything each time.
     analysis_cache: bool = True
+    # Evaluate the strategy as soon as a completed M5 bar is stored and every timeframe due at
+    # that moment has arrived (redesign Phase 3). Needs MARKET_FAST_SYNC. false = only on the
+    # WORKER_HISTORY_REFRESH_S cycle. Entry rules are the same either way.
+    strategy_on_bar_close: bool = True
     mt5_connect_timeout_ms: int = Field(60_000, ge=5_000)
     # false: workers only attach to a terminal you have opened; true: they start it themselves.
     mt5_auto_launch: bool = False

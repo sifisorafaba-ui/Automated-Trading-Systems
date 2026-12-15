@@ -12,7 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.domain import Timeframe
-from app.market_data.servertime import offset_at, offsets_for
+from app.market_data.servertime import offset_at, offsets_for, server_to_utc
 from app.models import Candle
 
 TF_SECONDS = {Timeframe.D1: 86400, Timeframe.H4: 14400, Timeframe.H1: 3600,
@@ -111,6 +111,29 @@ def is_fresh(last_open: datetime | None, tf: Timeframe, now: datetime,
             return False
         t += step
     return False
+
+
+def bar_missing(last_open: datetime | None, tf: Timeframe, now: datetime,
+                server_offset_min: int = 0, dst_rule: str = "none") -> bool:
+    """True if a weekday bar that has closed by `now` is not stored yet (no grace).
+
+    Bars are counted in broker server time, where they are aligned. Counting in UTC, as
+    is_fresh() does, is an hour out for H4/D1 across a DST change and can overlook the first
+    bars of that Monday.
+    """
+    if last_open is None:
+        return True
+    last_open = last_open if last_open.tzinfo else last_open.replace(tzinfo=UTC)
+    step = timedelta(seconds=TF_SECONDS[tf])
+    server = last_open + step + timedelta(
+        minutes=offset_at(server_offset_min, dst_rule, last_open))
+    for _ in range(MAX_FRESHNESS_STEPS):
+        if server_to_utc(server + step, server_offset_min, dst_rule) > now:
+            return False
+        if server.weekday() < 5:
+            return True
+        server += step
+    return True
 
 
 # ---- quality report ---------------------------------------------------------------------
