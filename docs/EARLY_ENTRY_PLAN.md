@@ -90,3 +90,47 @@ Exness recorded a spread of 0 for gold until late November 2022, plus a few bars
 | strict (live rules), same simulator | 133 | -0.072 | -0.34 to +0.21 |
 
 The interval includes 0: this selects a variant and is not evidence that it works.
+
+## Result (15 December 2026): failed
+
+`momentum_ema`, one test on the held-out period, RCG, 1 Jan 2025 to 14 Dec 2026.
+
+| Pass mark | Result | Met |
+|---|---|---|
+| At least 100 trades | 206 | yes |
+| 95% interval of mean R above 0 | +0.081, interval -0.14 to +0.32 | **no** |
+| Positive with slippage doubled | +0.028 (-0.20 to +0.26) | yes |
+| Not worse than strict | +0.081 against +0.225; difference -0.14 (-0.48 to +0.20) | **no** |
+| Second check not negative | -0.505 (-0.92 to +0.02), 27 trades | **no** |
+
+All variants, mean R (95% interval), trades:
+
+| Variant | Held out (RCG) | Second check (Exness gold) |
+|---|---|---|
+| `level_break_ema` | +0.097 (-0.07 to +0.28), 352 | -0.698 (-0.97 to -0.35), 42 |
+| `level_break` | +0.074 (-0.08 to +0.23), 426 | -0.525 (-0.83 to -0.18), 52 |
+| `momentum_ema` (chosen) | +0.081 (-0.14 to +0.32), 206 | -0.505 (-0.92 to +0.02), 27 |
+| `momentum` | +0.054 (-0.16 to +0.28), 222 | -0.405 (-0.83 to +0.07), 32 |
+| `reclaim_ema` | -0.135 (-0.29 to +0.02), 379 | -0.513 (-0.87 to -0.08), 40 |
+| `reclaim` | -0.139 (-0.25 to -0.02), 613 | -0.487 (-0.73 to -0.21), 83 |
+| strict | +0.225 (-0.02 to +0.47), 201 | -0.426 (-0.90 to +0.19), 24 |
+
+Per instrument, held out:
+
+| | `momentum_ema` | strict |
+|---|---|---|
+| XAUUSD | +0.376 (+0.00 to +0.76), 94 | +0.582 (+0.19 to +0.99), 86 |
+| US30 | -0.286 (-0.64 to +0.11), 55 | -0.201 (-0.58 to +0.22), 55 |
+| NAS100 | -0.049 (-0.45 to +0.40), 57 | +0.105 (-0.33 to +0.53), 60 |
+
+Gold looks good in 2025–2026 for both strategies, but not in 2024 (about 0) nor in 2022–2023
+(negative). Choosing gold now would be choosing after seeing the result.
+
+Paired difference, early minus strict, setups both traded in the held-out period:
+`momentum_ema` -0.151R (-0.41 to +0.10), 84 pairs, median lead 1 minute; `level_break_ema`
++0.051R (-0.13 to +0.24), 111 pairs, median lead 7 minutes. In the second check, 11
+`momentum_ema` pairs differed by +0.019R.
+
+Checks: all 115 development trades of the chosen variant were re-derived from the raw bars
+(trigger, filter, fill, exit) without a mismatch. Account-level limits are not applied to either
+strategy here. The held-out period is now used: a changed version needs new data to decide.

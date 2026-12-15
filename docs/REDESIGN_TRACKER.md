@@ -18,9 +18,9 @@ Approved direction (plan section 1):
 |---|---|---|
 | 0 — Baseline | **COMPLETE** (14 Dec 2026) | Repository = ZIP (1,144 files identical). Versions and configuration recorded. DB backup `backups/trading-20261214-194954.dump`. 287 tests passing. Latency measured. README corrected. Branch `redesign/phase-1-market-monitoring`, commit `ed64567`. |
 | 1 — Market monitoring | **COMPLETE** (15 Dec 2026) | Commit `49ba9c1`. 303 tests pass. Live run on both demo terminals, 07:40–08:12 UTC: M5 close→stored median 1.27 s (was about 280 s), no duplicate, rejected or missing bars. See session record 3, including a 5-minute RCG server outage during the run. |
-| 2 — Incremental analysis | **COMPLETE** (15 Dec 2026), not yet on the live workers | 314 tests pass. 3,600 real M5 steps replayed across six symbols: cached and full evaluation identical at every step. Evaluation about 300 ms → 107 ms in that replay. See session record 4. |
-| 3 — Strict strategy integration | **COMPLETE** (15 Dec 2026), not yet on the live workers | Strict strategy evaluated on each completed M5 bar; rules unchanged. 338 tests pass. Old and new workers compared on 4,167 decisions: 169 of 169 signals identical, 9 decisions differ and all 9 are refusals at the daily break. See session record 5. |
-| 4 — Early-entry strategy | IN PROGRESS | Branch `redesign/phase-4-early-entry`. Starts with M1/tick history. |
+| 2 — Incremental analysis | **COMPLETE** (15 Dec 2026), live | 314 tests pass. 3,600 real M5 steps replayed across six symbols: cached and full evaluation identical at every step. Evaluation about 300 ms → 107 ms in that replay. See session record 4. |
+| 3 — Strict strategy integration | **COMPLETE** (15 Dec 2026), live, merged to `main` | Strict strategy evaluated on each completed M5 bar; rules unchanged. 338 tests pass. Old and new workers compared on 4,167 decisions: 169 of 169 signals identical, 9 decisions differ and all 9 are refusals at the daily break. See session record 5. |
+| 4 — Early-entry strategy | **COMPLETE** (15 Dec 2026); strategy **failed**, stays off | All plan tasks done. Six variants tested with costs on M1 bars; the chosen one failed its pass mark. Not connected to the worker. 371 tests pass. See session record 8. Branch `redesign/phase-4-early-entry`, not merged. |
 | 5 — Arbitration/risk/execution | NOT STARTED | |
 | 6 — Dashboard/metrics | NOT STARTED | |
 | 7 — Demo validation/release | NOT STARTED | |
@@ -30,15 +30,15 @@ Approved direction (plan section 1):
 | Field | Value |
 |---|---|
 | Current phase | Phase 4 — Early-entry strategy |
-| Current task | Test the six early-entry variants as fixed in `docs/EARLY_ENTRY_PLAN.md`. |
-| Last completed task | Phase 3 (session record 5). |
+| Current task | Early-entry test finished: failed its pass mark. Execution stays off. |
+| Last completed task | Phase 4 (session record 8). |
 | Last test run | 15 Dec 2026, full suite and `ruff check app tests` |
-| Test result | 338 passed, 0 failed (312 s); ruff clean |
-| Current branch / commit | Phases 2–3 are built in the worktree `C:\dev\ats-phase2`. The live workers run Phase 1 from `C:\dev\Automated-Trading-System`. |
-| Files changed in latest session | see session record 2 |
-| Known blockers | Operator approval is needed to switch the live workers from Phase 1 to Phase 3. |
-| Next exact action | When the opportunity files in `data/research/ctx/` are complete, choose one variant on the development period, then test it once on the held-out period. |
-| Last updated | 15 December 2026 (session 3) |
+| Test result | 371 passed, 0 failed (218 s); ruff clean |
+| Current branch / commit | `main` contains Phases 0–3 and the truncated-bar fix and is what the live workers run. Phase 4 is built on `redesign/phase-4-early-entry` in the worktree `C:\dev\ats-phase2`. |
+| Files changed in latest session | `docs/` only; scripts in `data/research/scripts/` (git-ignored) |
+| Known blockers | None. |
+| Next exact action | Operator decides what follows the failed early-entry test: go on to Phase 5, or research a different strategy first. |
+| Last updated | 15 December 2026 (session record 8) |
 
 ## Phase 0 evidence
 
@@ -280,6 +280,44 @@ needs operator approval (plan 4.1).
 
 Limit of this evidence: the close→decision time here is simulated. It must be measured live.
 
+### Fix — bars cut off after a terminal restart (15 December 2026)
+
+Found by comparing downloaded history with the live database. A terminal that has just opened
+first shows its saved copy of the newest bars, cut off where it stopped. The worker stored those
+as completed and never corrected them. This predates the redesign. In the live database it left
+9 wrong bars on RCG NAS100 and Exness US30m/USTECm (among them RCG NAS100 D1 of 14 Dec: close
+26,165 instead of 26,074) and 60 missing bars on USTECm.
+
+1. Every catch-up compares the overlapping bars with the terminal, replaces differing ones (delete and insert, so cached analysis is invalidated) and adds missing ones. The first catch-up after connecting checks the newest 600 per timeframe. Each correction is audited (`bars_corrected`).
+2. For `WORKER_SETTLE_S` (120 s) after connecting, bars are re-checked every slow cycle and nothing is analysed or decided. Heartbeat and trade protection run as usual.
+3. Rehearsed on a copy of the live data: all wrong and missing bars in the window were repaired.
+
+### Live acceptance of Phase 3 — 15 December 2026
+
+Commit `371b595` (Phase 3 plus the truncated-bar fix), both demo accounts, 10:35–11:08 UTC.
+
+| Check | Result |
+|---|---|
+| M5 close→stored | 36 bars: median 2.58 s, max 4.21 s |
+| M5 close→decision | median 3.6 s (Exness), 3.7 s (RCG) |
+| Evaluations | 7 closes × 3 symbols per broker, once each |
+| 11:00 hourly close | all six H1 bars stored at 11:00:02.5–02.6, decisions after them |
+| Full cycle (heartbeat, then protection) | median 15.5 s, max 15.9 s |
+| Duplicate or missing bars, duplicate signals, errors | none |
+| Full test suite on this commit | 344 passed |
+
+The forward test on the new timing starts at 10:34:49 UTC on 15 Dec 2026, the end of the first
+settling period. No trades had been placed before it.
+
+Clock: Windows reports the PC clock as not synchronised. The age of the newest quote rose from
+about 0.7 s to about 2 s on both brokers between 07:40 and 11:08 UTC, which fits the PC running
+ahead by a further 0.4 s per hour. The delays above therefore include roughly 1–2 s of clock
+error. Synchronise the clock before relying on any check measured in seconds, such as the
+early-entry quote age limit.
+
+Limits: 33 minutes on one morning. No signal passed the target check, so no order was placed
+through the new timing. The US open, the daily rollover and a weekend reopening are not covered.
+
 ### Session record 6 — 15 December 2026
 
 | Field | Record |
@@ -356,3 +394,12 @@ With the real minimum volumes and balances:
 - Data fault found: Exness recorded a spread of 0 for gold until late November 2022, so those trades cost too little. Re-run with 0.20 (the 2023 median) on those bars, the unseen Exness baseline goes from +0.025 to -0.006 and no conclusion changes. This check was added after seeing the results.
 - Not modelled: news blackouts, quote age, historical swap and exchange rates.
 - Scripts and raw results are in `data/research/` (git-ignored).
+
+### Session record 8 — early-entry result (15 December 2026)
+
+**`early_entry` early-1.0 failed its pass mark and stays off.** It is not connected to the worker. Full figures: `docs/EARLY_ENTRY_PLAN.md`.
+
+- Chosen on 2024 (`momentum_ema`), tested once on Jan 2025–Dec 2026: 206 trades, mean +0.081R (95% interval -0.14 to +0.32). The strict strategy on the same bars and costs: +0.225R (-0.02 to +0.47).
+- Second check, Exness gold Oct 2022–Nov 2023: -0.505R over 27 trades.
+- Entering earlier did not improve the setups both strategies traded: -0.151R per trade (-0.41 to +0.10), 84 pairs.
+- The strict figure here is higher than in the three-year retest because this comparison applies no account limits (loss lockout, correlated risk). On the 2025 trades both simulators took, they agree: +0.133R and +0.139R. It does not change the retest's conclusion.

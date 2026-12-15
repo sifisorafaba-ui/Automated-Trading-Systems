@@ -82,6 +82,10 @@ class Settings(BaseSettings):
     worker_heartbeat_s: int = Field(15, ge=5)
     # Full multi-timeframe catch-up; with fast sync on it is a recovery/maintenance pass.
     worker_history_refresh_s: int = Field(300, ge=30)
+    # After connecting, the terminal may still show cut-off copies of the newest bars. For this
+    # long bars are re-checked every slow cycle and nothing is analysed or decided. Heartbeat and
+    # trade protection run as usual.
+    worker_settle_s: int = Field(120, ge=0, le=900)
     # Fast market monitoring (redesign Phase 1): poll the latest tick of each symbol every
     # MARKET_POLL_S and store a bar as soon as a tick shows it has closed. false = the
     # previous behaviour (bars only on the WORKER_HISTORY_REFRESH_S catch-up).

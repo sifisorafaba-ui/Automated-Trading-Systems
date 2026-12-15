@@ -16,6 +16,8 @@ os.environ["ALLOW_LIVE_ACCOUNT_CONNECTION"] = "false"
 # Most API tests act as a local operator; tests/test_auth.py switches login on explicitly.
 os.environ["AUTH_ENABLED"] = "false"
 os.environ["SECRET_KEY"] = "test-only-secret-key"
+# Most tests want decisions on the first cycle; tests/test_bar_correction.py covers settling.
+os.environ["WORKER_SETTLE_S"] = "0"
 # Tests must never raise real desktop notifications or call a real webhook.
 os.environ["ALERT_DESKTOP"] = "false"
 os.environ["ALERT_WEBHOOK_URL"] = ""
