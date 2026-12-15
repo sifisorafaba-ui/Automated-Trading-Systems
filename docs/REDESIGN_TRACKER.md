@@ -17,8 +17,8 @@ Approved direction (plan section 1):
 | Phase | Status | Completion evidence / notes |
 |---|---|---|
 | 0 — Baseline | **COMPLETE** (14 Dec 2026) | Repository = ZIP (1,144 files identical). Versions and configuration recorded. DB backup `backups/trading-20261214-194954.dump`. 287 tests passing. Latency measured. README corrected. Branch `redesign/phase-1-market-monitoring`, commit `ed64567`. |
-| 1 — Market monitoring | **CODE COMPLETE, live measurement pending** | Tick retrieval with UTC time, age and call duration; tick-driven completed-bar sync; slow cycle and protection unchanged; metrics logged; kill switch `MARKET_FAST_SYNC`. 303 tests pass (16 new). Acceptance still needs a live run on both demo terminals showing bar close→stored in seconds (see checkpoint). |
-| 2 — Incremental analysis | NOT STARTED | |
+| 1 — Market monitoring | **COMPLETE** (15 Dec 2026) | Commit `49ba9c1`. 303 tests pass. Live run on both demo terminals, 07:40–08:12 UTC: M5 close→stored median 1.27 s (was about 280 s), no duplicate, rejected or missing bars. See session record 3, including a 5-minute RCG server outage during the run. |
+| 2 — Incremental analysis | IN PROGRESS | Branch `redesign/phase-2-incremental-analysis`, in its own worktree. |
 | 3 — Strict strategy integration | NOT STARTED | |
 | 4 — Early-entry strategy | NOT STARTED | |
 | 5 — Arbitration/risk/execution | NOT STARTED | |
@@ -29,16 +29,16 @@ Approved direction (plan section 1):
 
 | Field | Value |
 |---|---|
-| Current phase | Phase 1 — Market monitoring and incremental data |
-| Current task | Live measurement on both demo terminals (acceptance for Phase 1). |
-| Last completed task | Phase 1 code and tests (session record 2). |
+| Current phase | Phase 2 — Incremental analysis |
+| Current task | Inspect `app/analysis/service.py`, `engine.py` and the worker's analysis step; measure what is recomputed today. |
+| Last completed task | Phase 1 live acceptance (session record 3). |
 | Last test run | 14 Dec 2026, full suite (`pytest -q`) and `ruff check app tests` |
 | Test result | 303 passed, 0 failed (243 s); ruff: all checks passed |
 | Current branch / commit | `redesign/phase-1-market-monitoring` (from `main` @ `2e33b6b`); Phase 0 commit `ed64567`; Phase 1 commit recorded in session record 2 |
 | Files changed in latest session | see session record 2 |
-| Known blockers | The trading system is shut down (since about 19:32 UTC on 14 Dec). The live measurement needs both MT5 terminals open and `scripts\start_trading.ps1` run from this branch. |
-| Next exact action | With the system running for at least 30 minutes, read the `market:` lines in `logs/worker-*.log` and rerun the Phase 0 latency query. Target: M5 close→stored median under 5 s (was about 280 s), no duplicate or rejected bars, protection still every 15 s. Then mark Phase 1 complete and start Phase 2 (incremental analysis). |
-| Last updated | 14 December 2026 (session 2) |
+| Known blockers | None. |
+| Next exact action | Track the latest analysed candle by symbol/timeframe/engine version and recompute only what changed (Phase 2, first two checkboxes). |
+| Last updated | 15 December 2026 (session 3) |
 
 ## Phase 0 evidence
 
@@ -172,3 +172,38 @@ Issues discovered / decisions made:
 2. **Two existing tests** assumed every `tick()` was a full cycle. They now advance the simulated clock by one heartbeat between full cycles. The behaviour they verify is unchanged.
 3. **Analysis and strategy timing are deliberately unchanged** (plan Phase 3). Bars now arrive early, but decisions still happen on the 300 s cycle.
 4. **Tick staleness is logged, not enforced** (plan: entry gating comes later).
+
+### Session record 3 — 15 December 2026
+
+| Field | Record |
+|---|---|
+| Phase / task | Phase 1 — live acceptance |
+| Objective | Measure bar close→stored on both demo terminals and check integrity and cadence. |
+| Files changed | this tracker |
+| Tests/commands executed | 32-minute live run of commit `49ba9c1`, 07:40–08:12 UTC; SQL over `market_data`, `account_snapshots`, `audit_events`; worker logs; both MT5 terminal journals |
+| Test results | See the table below. |
+| Remaining work | Phases 2–7 |
+| Next exact action | See the checkpoint. |
+
+Close→stored for bars that closed during the run (seconds):
+
+| Timeframe | Bars | min | median | p95 | max |
+|---|---|---|---|---|---|
+| M5 | 42 | 0.89 | 1.27 | 207.98 | 218.75 |
+| M15 | 12 | 0.89 | 1.18 | 1.35 | 1.35 |
+| H1 | 6 | 0.89 | 1.02 | 1.16 | 1.16 |
+| H4 (Exness) | 3 | 0.89 | 0.89 | 0.89 | 0.89 |
+
+- The M5 p95 and max come only from the three RCG bars that closed at 07:50 during the outage below. On Exness the M5 maximum was 2.18 s.
+- No duplicates, no rejected bars, no missing M5 bars on any symbol.
+- Full cycle (heartbeat, then protection): median gap 15.5 s. Maximum 16.0 s on Exness and 306 s on RCG (outage). No `monitor_failed` events.
+- A poll takes about 0.4 ms (p95 about 48 ms).
+
+Issue observed, not caused by Phase 1: the RCG terminal lost its trade server from 07:48:34 to
+07:53:28 UTC according to its own journal. The worker reconnected 10 s after the terminal did,
+and the catch-up stored the missed bars. While a terminal is offline, the worker cannot check or
+manage that broker's positions; only broker-side stops protect them. None were open. The same
+error occurred on 14 Dec at 12:40 UTC, before this change.
+
+Limits of this evidence: one quiet 32-minute window on a Tuesday morning. It does not cover the
+US open, the D1 rollover or a weekend reopening.
