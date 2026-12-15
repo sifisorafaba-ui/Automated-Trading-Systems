@@ -54,6 +54,8 @@ def ensure_protection(db: Session, trade: Trade, pos: PositionSnapshot, adapter,
         if trade.stop_verified_at is None:
             event(db, trade, TradeEventType.STOP_VERIFIED, new_stop_loss=pos.stop_loss)
             trade.stop_verified_at = now
+        if trade.status is TradeStatus.UNPROTECTED:
+            trade.status = TradeStatus.OPEN
         return True
 
     audit(db, AuditCategory.EXECUTION, source, "stop_missing",
@@ -73,8 +75,10 @@ def ensure_protection(db: Session, trade: Trade, pos: PositionSnapshot, adapter,
             if trade.status is TradeStatus.UNPROTECTED:
                 trade.status = TradeStatus.OPEN
             return True
-        if fresh is None:
-            return True  # position already gone; the monitor will finalise it
+        if fresh is None and any(d.entry == 1 for d in
+                                 adapter.position_deals(pos.identifier or pos.ticket)):
+            return True  # closed at the broker; the monitor will finalise it
+        # Not visible and no closing deal: not proof that it is gone. Try again.
 
     # Emergency procedure: cannot protect -> close.
     trade.status = TradeStatus.UNPROTECTED

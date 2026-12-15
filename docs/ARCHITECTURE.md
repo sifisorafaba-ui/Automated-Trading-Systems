@@ -1,5 +1,36 @@
 # Architecture and database design (Phases 1–10)
 
+## Redesign Phase 5: arbitration, shared risk and order reconciliation
+
+Where this differs from "Phase 6 additions" and "15 gates" further down, this section is right.
+
+* **One trade per setup.** `trading_signals.opportunity_key` = symbol, direction, setup type and
+  setup bar, the same for every strategy. The risk gate `arbitration` runs inside the risk lock:
+  the first strategy to reserve wins, the other signal becomes `superseded` with the winner's
+  trade, signal and strategy in the reason. A partial unique index on `trades` backs it up. Only
+  a trade the broker definitely refused leaves the setup free. Migration 0008.
+* **An order is sent at most once.** `PENDING` = never sent. `SUBMITTED` and an `order_sending`
+  event are committed before the broker is contacted. Only known refusal codes release the risk;
+  a timeout, no answer, an unknown code or an exception is unclear, and the monitor looks for
+  the order (`MT5Adapter.order_trace`: working orders, deals, order history) by ticket or by the
+  comment `ats:<trade id>`. No trace for `SUBMITTED_TIMEOUT_MIN` while connected = FAILED. A
+  position that appears after that is adopted and protected again, with a CRITICAL alert.
+* **Last look** before sending: an emergency stop pressed meanwhile, or more than
+  `ORDER_MAX_PREPARE_S` since the price was checked, means nothing is sent.
+* **Risk lock.** Every terminal call happens before the PostgreSQL advisory lock, and waiting for
+  it is limited (`RISK_LOCK_TIMEOUT_MS`), so a frozen terminal can't block the other broker. The
+  reservation is linked to its trade at once; only that trade's outcome can release it.
+* **Combined limits fail closed** on different account currencies, an unknown balance, another
+  active account's balance older than `RISK_MAX_SNAPSHOT_AGE_S`, or a retired account that still
+  has open risk. New gate `quote_fresh` (`RISK_MAX_QUOTE_AGE_S`). There is no currency
+  conversion: accounts in different currencies cannot trade together.
+* **A trade is closed only when the broker's deals show it.** A failed or empty position call is
+  never read as "closed". Position and deal times are converted from broker time to UTC.
+* **Monitor.** Each trade is checked and saved separately, so one failure doesn't stop the others.
+* **Frozen worker.** `app/brokers/liveness.py`: each terminal call touches `data/liveness/*.txt`;
+  the supervisor kills and restarts a worker with no activity for `WORKER_HANG_S`.
+* `trades.management_state.stage_ms` holds the time spent in each step of an order.
+
 ## Redesign Phase 3: strict strategy on bar close
 
 After each fast poll the worker evaluates any symbol with a new completed M5 bar, once every

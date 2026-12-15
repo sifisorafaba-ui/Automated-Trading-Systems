@@ -7,6 +7,8 @@ first failing *enforced* gate is the rejection reason.
                      mode matches the controls mode
  2 settings_approved the active risk limits have been approved by the operator
  3 signal_state      signal CONFIRMED, not older than the signal TTL, not already reserved
+ 3a arbitration      this account has not already traded the same setup, by any strategy
+ 3b quote_fresh      the broker's last quote is recent
  4 news_blackout     no high-impact event for the instrument/USD inside the blackout window
  5 spread            current spread <= the symbol's (or default) maximum
  6 price_vs_levels   the live entry price is still between the stop and the target
@@ -24,7 +26,11 @@ first failing *enforced* gate is the rejection reason.
 Modes: 'shadow' (gates 1-2 reported, not enforced; nothing reserved) until execution exists;
 'enforce' (all gates enforced; an approved decision atomically reserves the risk). On
 PostgreSQL the reserve path holds a transaction-level advisory lock so the two broker workers
-cannot both pass the portfolio gates with the same headroom.
+cannot both pass the portfolio gates with the same headroom. The terminal is only called before
+the lock is taken: a frozen terminal must not block the other broker's worker.
+
+Combined limits fail closed: no new trade when the accounts use different currencies, when an
+active account's balance is unknown or old, or when a retired account still has open risk.
 """
 
 from dataclasses import dataclass
@@ -35,7 +41,7 @@ from typing import Protocol
 from sqlalchemy import func, select, text, update
 from sqlalchemy.orm import Session
 
-from app.brokers.interfaces import AccountSnapshot, Quote
+from app.brokers.interfaces import AccountSnapshot, MarketTick
 from app.core.config import Settings
 from app.domain import (
     AuditCategory,
@@ -46,6 +52,7 @@ from app.domain import (
     SignalStatus,
     TradeStatus,
 )
+from app.market_data.servertime import rule_for
 from app.models import (
     AccountSnapshot as SnapshotRow,
 )
@@ -57,6 +64,7 @@ from app.models import (
     RiskDecision,
     RiskReservation,
     RiskSetting,
+    StrategySetting,
     Trade,
     TradingAccount,
     TradingControl,
@@ -77,9 +85,10 @@ CORRELATION_GROUPS = {
     CanonicalInstrument.NAS100: "us_indices",
     CanonicalInstrument.XAUUSD: "gold",
 }
-GATE_ORDER = ["controls", "settings_approved", "signal_state", "news_blackout", "spread",
-              "price_vs_levels", "risk_reward", "sizing", "open_trades", "consecutive_losses",
-              "daily_loss", "drawdown", "portfolio_risk", "correlation", "margin"]
+GATE_ORDER = ["controls", "settings_approved", "signal_state", "arbitration", "quote_fresh",
+              "news_blackout", "spread", "price_vs_levels", "risk_reward", "sizing",
+              "open_trades", "consecutive_losses", "daily_loss", "drawdown",
+              "portfolio_risk", "correlation", "margin"]
 SHADOW_ADVISORY = {"controls", "settings_approved"}
 
 
@@ -87,7 +96,8 @@ class BrokerCalc(Protocol):
     """The subset of the broker adapter the risk engine needs (live terminal data)."""
 
     def account(self) -> AccountSnapshot: ...
-    def quote(self, symbol: str) -> Quote: ...
+    def latest_tick(self, symbol: str, server_offset_min: int,
+                    dst_rule: str = "none") -> MarketTick: ...
     def calc_profit(self, symbol: str, direction: Direction, volume: Decimal,
                     price_open: Decimal, price_close: Decimal) -> Decimal: ...
     def calc_margin(self, symbol: str, direction: Direction, volume: Decimal,
@@ -182,13 +192,31 @@ def account_state(db: Session, account: TradingAccount, now: datetime,
     }
 
 
-def portfolio_state(db: Session, now: datetime, live: dict[int, Decimal] | None = None) -> dict:
+def portfolio_state(db: Session, now: datetime, live: dict[int, Decimal] | None = None,
+                    max_age_s: float = 300) -> dict:
+    """Combined state of the active accounts. `problems` lists what makes the combined figures
+    unreliable; new trades are refused while there is any. `live` = equity read just now."""
     live = live or {}
     accounts = db.scalars(select(TradingAccount).where(TradingAccount.is_active)).all()
     states = [account_state(db, a, now, live.get(a.id)) for a in accounts]
+    problems = []
+    for a, s in zip(accounts, states, strict=True):
+        if s["equity"] is None:
+            problems.append(f"account {a.login}: balance unknown")
+        elif a.id not in live and (s["equity_age_s"] is None or s["equity_age_s"] > max_age_s):
+            age = s["equity_age_s"]
+            problems.append(f"account {a.login}: last balance is "
+                            + (f"{age / 60:.0f} min old" if age is not None else "undated"))
+    orphans = db.execute(select(TradingAccount.login, func.count()).join(
+        RiskReservation, RiskReservation.account_id == TradingAccount.id).where(
+        TradingAccount.is_active.is_(False), RiskReservation.status.in_(OPEN))
+        .group_by(TradingAccount.login)).all()
+    problems += [f"account {login} is no longer connected but still has {n} open trade(s)"
+                 for login, n in orphans]
     states = [s for s in states if s["equity"] is not None]
     currencies = sorted({s["currency"] for s in states})
-    out = {"accounts": states, "currencies": currencies, "same_currency": len(currencies) <= 1}
+    out = {"accounts": states, "currencies": currencies, "same_currency": len(currencies) <= 1,
+           "problems": problems}
     if states and out["same_currency"]:
         eq = sum(s["equity"] for s in states)
         start = sum(s["day_start_equity"] for s in states)
@@ -232,9 +260,6 @@ class RiskEngine:
         if existing:
             return existing
         now = now or datetime.now(UTC)
-        if mode == "enforce" and db.bind.dialect.name == "postgresql":
-            db.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": ADVISORY_LOCK_KEY})
-
         account = db.get(TradingAccount, signal.account_id)
         bs = db.get(BrokerSymbol, signal.broker_symbol_id)
         instrument = db.get(Instrument, signal.instrument_id)
@@ -242,11 +267,24 @@ class RiskEngine:
         limits = active_limits(db, account.id)
         gates: dict[str, Gate] = {}
         snap = broker.account()           # live equity and free margin from the terminal
-        quote = broker.quote(bs.symbol)
+        offset = account.server_utc_offset_min
+        quote = broker.latest_tick(bs.symbol, offset or 0, rule_for(broker_row))
         point = Decimal(1).scaleb(-(bs.digits if bs.digits is not None else 5))
         buy = signal.direction is Direction.BUY
         entry = _d(quote.ask if buy else quote.bid)
         stop, target = signal.stop_loss, signal.take_profit
+        inside = target is not None and ((stop < entry < target) if buy
+                                         else (target < entry < stop))
+        sizing = None
+        if limits is not None:
+            sizing, gates["sizing"] = self._size(broker, broker_row, bs, signal, limits, snap,
+                                                 entry, point, inside)
+            gates["margin"] = self._margin(broker, bs, signal, sizing, entry, snap)
+
+        # No terminal calls from here on: the other broker's worker may be waiting for the lock.
+        if mode == "enforce" and db.bind.dialect.name == "postgresql":
+            db.execute(text(f"SET LOCAL lock_timeout = {int(self.s.risk_lock_timeout_ms)}"))
+            db.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": ADVISORY_LOCK_KEY})
 
         gates["controls"] = self._controls(db, account, bs, snap)
         gates["settings_approved"] = Gate(
@@ -259,6 +297,8 @@ class RiskEngine:
                 "signal_state": Gate(False, "no active risk limits")}, None, snap, now)
 
         gates["signal_state"] = self._signal_state(db, signal, now)
+        gates["arbitration"] = self._arbitration(db, signal)
+        gates["quote_fresh"] = self._quote_fresh(quote, offset)
         gates["news_blackout"] = self._news(db, instrument, limits, now)
         spread_pts = int(((quote.ask - quote.bid) / point).to_integral_value())
         max_spread = bs.max_spread_points or limits.max_spread_points
@@ -267,8 +307,6 @@ class RiskEngine:
                                if max_spread is not None and spread_pts > max_spread else None,
                                {"spread_points": spread_pts, "max_points": max_spread,
                                 "note": None if max_spread else "no spread limit configured"})
-        inside = target is not None and ((stop < entry < target) if buy
-                                         else (target < entry < stop))
         gates["price_vs_levels"] = Gate(inside, None if inside else
                                         f"live price {entry} is outside stop {stop} / "
                                         f"target {target}", {"live_entry": entry})
@@ -279,30 +317,9 @@ class RiskEngine:
                                     {"live_rr": rr.quantize(Decimal("0.01")),
                                      "signal_rr": signal.risk_reward})
 
-        sizing = None
-        slip_pts = bs.max_slippage_points or limits.max_slippage_points or 0
-        try:
-            if not inside:
-                raise SizingRejected("no valid levels to size against")
-            sizing = size_position(
-                direction=signal.direction, entry=entry, stop=stop, equity=snap.equity,
-                risk_pct=limits.risk_per_trade_pct, volume_min=bs.volume_min,
-                volume_step=bs.volume_step, volume_max=bs.volume_max,
-                slippage_price=slip_pts * point,
-                commission_per_lot=_d((broker_row.adapter_config or {}).get(
-                    "commission_per_lot", 0)),
-                calc_profit=lambda v, o, c: broker.calc_profit(bs.symbol, signal.direction,
-                                                               v, o, c))
-            gates["sizing"] = Gate(True, None, {
-                "volume": sizing.volume, "risk_amount": sizing.risk_amount,
-                "risk_pct": sizing.risk_pct, "budget": sizing.budget.quantize(Decimal("0.01")),
-                "loss_per_lot": sizing.loss_per_lot, "slippage_points": slip_pts,
-                "equity": snap.equity})
-        except (SizingRejected, TypeError) as exc:
-            gates["sizing"] = Gate(False, f"sizing: {exc}")
-
         new_risk = sizing.risk_amount if sizing else Decimal(0)
-        portfolio = portfolio_state(db, now, {account.id: snap.equity})
+        portfolio = portfolio_state(db, now, {account.id: snap.equity},
+                                    self.s.risk_max_snapshot_age_s)
         gates["open_trades"] = self._open_trades(db, account, instrument, limits, portfolio)
         locked, streak = consecutive_losses(db, now, limits.max_consecutive_losses)
         gates["consecutive_losses"] = Gate(not locked, f"{streak} consecutive losses today"
@@ -313,13 +330,64 @@ class RiskEngine:
                                             limits.max_drawdown_pct, "drawdown")
         gates["portfolio_risk"] = self._portfolio_risk(portfolio, new_risk, limits)
         gates["correlation"] = self._correlation(db, signal, instrument, portfolio, new_risk)
-        gates["margin"] = self._margin(broker, bs, signal, sizing, entry, snap)
         return self._finish(db, signal, account, mode, gates, sizing, snap, now, limits)
 
     # ---- gates ----------------------------------------------------------------------------
     @staticmethod
+    def _size(broker, broker_row, bs, signal, limits, snap, entry, point, inside):
+        slip_pts = bs.max_slippage_points or limits.max_slippage_points or 0
+        try:
+            if not inside:
+                raise SizingRejected("no valid levels to size against")
+            sizing = size_position(
+                direction=signal.direction, entry=entry, stop=signal.stop_loss,
+                equity=snap.equity, risk_pct=limits.risk_per_trade_pct,
+                volume_min=bs.volume_min, volume_step=bs.volume_step, volume_max=bs.volume_max,
+                slippage_price=slip_pts * point,
+                commission_per_lot=_d((broker_row.adapter_config or {}).get(
+                    "commission_per_lot", 0)),
+                calc_profit=lambda v, o, c: broker.calc_profit(bs.symbol, signal.direction,
+                                                               v, o, c))
+        except (SizingRejected, TypeError) as exc:
+            return None, Gate(False, f"sizing: {exc}")
+        return sizing, Gate(True, None, {
+            "volume": sizing.volume, "risk_amount": sizing.risk_amount,
+            "risk_pct": sizing.risk_pct, "budget": sizing.budget.quantize(Decimal("0.01")),
+            "loss_per_lot": sizing.loss_per_lot, "slippage_points": slip_pts,
+            "equity": snap.equity})
+
+    @staticmethod
+    def _arbitration(db, signal) -> Gate:
+        """One trade per setup and account. The first strategy to reserve the risk wins; this
+        runs under the same lock, so two candidates cannot both win."""
+        if not signal.opportunity_key:
+            return Gate(True, None, {"note": "signal has no setup identity"})
+        row = db.execute(
+            select(Trade.id, Trade.signal_id, StrategySetting.name, StrategySetting.version)
+            .outerjoin(StrategySetting, StrategySetting.id == Trade.strategy_setting_id)
+            .where(Trade.account_id == signal.account_id,
+                   Trade.opportunity_key == signal.opportunity_key,
+                   Trade.status != TradeStatus.REJECTED)).first()
+        detail = {"opportunity": signal.opportunity_key}
+        if row is None:
+            return Gate(True, None, detail)
+        return Gate(False, f"setup already used by trade {row.id} ({row.name} v{row.version}, "
+                           f"signal {row.signal_id})",
+                    {**detail, "winner_trade_id": row.id, "winner_signal_id": row.signal_id,
+                     "winner_strategy": row.name})
+
+    def _quote_fresh(self, quote, offset) -> Gate:
+        if offset is None:
+            return Gate(False, "broker server time is not known yet; quote age unknown")
+        limit, age = self.s.risk_max_quote_age_s, round(quote.age_s, 1)
+        ok = abs(age) <= limit                   # far in the future = a wrong clock or offset
+        return Gate(ok, None if ok else f"last quote is {age} s old, max {limit} s",
+                    {"age_s": age, "max_s": limit})
+
+    @staticmethod
     def _controls(db, account, bs, snap) -> Gate:
-        ctl = db.get(TradingControl, 1)
+        # Read again from the database: an emergency stop may have been pressed just now.
+        ctl = db.get(TradingControl, 1, populate_existing=True)
         problems = []
         if ctl is None or not ctl.auto_trading_enabled:
             problems.append("automated trading is off")
@@ -395,6 +463,9 @@ class RiskEngine:
         if not portfolio["same_currency"]:
             return Gate(False, "accounts use different currencies "
                                f"{portfolio['currencies']}; portfolio limits cannot be checked")
+        if portfolio["problems"]:
+            return Gate(False, "combined risk cannot be checked: "
+                        + "; ".join(portfolio["problems"]), {"problems": portfolio["problems"]})
         total = portfolio["open_risk"] + new_risk
         pct = _pct(total, portfolio["equity"])
         cap = limits.max_combined_open_risk_pct or Decimal(self.s.max_combined_open_risk_pct)
@@ -475,7 +546,8 @@ class RiskEngine:
 # ---- reservation lifecycle (used by execution in Phase 6) --------------------------------
 def activate(db: Session, reservation_id: int, trade_id: int) -> None:
     db.execute(update(RiskReservation).where(RiskReservation.id == reservation_id).values(
-        status=ReservationStatus.ACTIVE, trade_id=trade_id))
+        status=ReservationStatus.ACTIVE, trade_id=trade_id, released_at=None,
+        release_reason=None))
 
 
 def release(db: Session, reservation_id: int, reason: str, now: datetime | None = None) -> None:

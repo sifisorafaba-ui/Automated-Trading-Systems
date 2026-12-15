@@ -64,7 +64,9 @@ class FakeMT5:
         self.initialized = False
 
     def last_error(self):
-        return (-10003, "IPC initialize failed") if self.fail_initialize else (1, "Success")
+        if self.fail_initialize:
+            return (-10003, "IPC initialize failed")
+        return (1, "Success") if self._check() else (-10004, "No IPC connection")
 
     def _check(self):
         return self.initialized and self.terminal_connected
@@ -122,6 +124,12 @@ class FakeMT5:
     def history_deals_get(self, *args, position=None, ticket=None, group=None):
         return ()
 
+    def orders_get(self, symbol=None, ticket=None, group=None):
+        return () if self._check() else None
+
+    def history_orders_get(self, *args, position=None, ticket=None, group=None):
+        return () if self._check() else None
+
     def order_calc_profit(self, action, symbol, volume, price_open, price_close):
         sign = 1 if action == self.ORDER_TYPE_BUY else -1
         return sign * (price_close - price_open) * volume * 100
@@ -135,7 +143,9 @@ Position = namedtuple("Position", [
     "ticket", "identifier", "symbol", "type", "volume", "price_open", "sl", "tp", "profit",
     "magic", "comment", "time", "price_current"])
 Deal = namedtuple("Deal", ["ticket", "position_id", "time", "entry", "reason", "price", "volume",
-                           "profit", "commission", "swap"])
+                           "profit", "commission", "swap", "order", "magic", "comment"],
+                  defaults=[0, 0, ""])
+Order = namedtuple("Order", ["ticket", "magic", "comment", "state", "position_id"])
 TradeResult = namedtuple("TradeResult", [
     "retcode", "deal", "order", "volume", "price", "bid", "ask", "comment", "request_id",
     "retcode_external", "request"])
@@ -163,13 +173,19 @@ class FakeBroker(FakeMT5):
         self.close_fails = False
         self.hide_positions = 0          # positions_get returns nothing this many times
         self.fill_slippage = 0.0
+        self.silent_fills = False        # the order is executed but the answer is a timeout
+        self.crash_on_send = None        # exception raised by order_send ...
+        self.crash_after_fill = False    # ... after the broker executed the order
+        self.working: list[Order] = []   # accepted, not executed yet
+        self.order_history: list[Order] = []
+        self.positions_fail = False      # positions_get returns None (the call failed)
 
     def _id(self):
         self._next += 1
         return self._next
 
     def _ts(self):
-        return int(self.now.timestamp())
+        return self._server_epoch()      # MT5 reports broker server time
 
     def _pnl(self, p, exit_price):
         sign = 1 if p.type == self.ORDER_TYPE_BUY else -1
@@ -196,6 +212,8 @@ class FakeBroker(FakeMT5):
             self.close(p.ticket, req["price"], reason=3)
             return TradeResult(10009, self._id(), self._id(), req["volume"], req["price"],
                                self.bid, self.ask, "Request executed", 0, 0, req)
+        if self.crash_on_send and not self.crash_after_fill:
+            raise self.crash_on_send
         if self.send_retcode != 10009:
             return TradeResult(self.send_retcode, 0, 0, 0, 0, 0, 0, "rejected", 0, 0, req)
         order = self._id()
@@ -206,7 +224,12 @@ class FakeBroker(FakeMT5):
                      self.bid if req["type"] == 0 else self.ask)
         self.open_positions[order] = p
         self.deals.append(Deal(self._id(), order, self._ts(), 0, 3, price, req["volume"],
-                               0.0, -0.5, 0.0))
+                               0.0, -0.5, 0.0, order, req["magic"], req["comment"]))
+        self.order_history.append(Order(order, req["magic"], req["comment"], 4, order))
+        if self.crash_on_send:
+            raise self.crash_on_send
+        if self.silent_fills:
+            return TradeResult(10012, 0, 0, 0, 0, 0, 0, "Request canceled by timeout", 0, 0, req)
         return TradeResult(10009, self._id(), order, req["volume"], price, self.bid,
                            self.ask, "Request executed", 0, 0, req)
 
@@ -217,7 +240,7 @@ class FakeBroker(FakeMT5):
                                self._pnl(p, price), -0.5, 0.0))
 
     def positions_get(self, symbol=None, ticket=None, group=None):
-        if not self._check():
+        if not self._check() or self.positions_fail:
             return None
         if self.hide_positions > 0:
             self.hide_positions -= 1
@@ -232,3 +255,9 @@ class FakeBroker(FakeMT5):
 
     def history_deals_get(self, *args, position=None, ticket=None, group=None):
         return tuple(d for d in self.deals if position is None or d.position_id == position)
+
+    def orders_get(self, symbol=None, ticket=None, group=None):
+        return tuple(self.working) if self._check() else None
+
+    def history_orders_get(self, *args, position=None, ticket=None, group=None):
+        return tuple(self.order_history) if self._check() else None

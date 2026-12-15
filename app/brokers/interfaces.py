@@ -122,6 +122,15 @@ class BrokerResult:
     fill_price: Decimal | None = None
     filled_volume: Decimal | None = None
     raw: dict = field(default_factory=dict)
+    ambiguous: bool = False         # the order may exist: never send it again, look for it
+
+
+@dataclass(frozen=True)
+class OrderTrace:
+    """What the broker's own records say about an order."""
+    state: str                      # working | filled | refused | absent
+    position_id: int | None = None  # for `filled`: the position it opened
+    detail: str = ""
 
 
 @dataclass(frozen=True)
@@ -136,7 +145,7 @@ class PositionSnapshot:
     profit: Decimal
     magic_number: int
     comment: str
-    opened_at: datetime
+    opened_at: datetime             # broker server time
     identifier: int | None = None   # opening order ticket (MT5 POSITION_IDENTIFIER)
     price_current: Decimal | None = None
 
@@ -144,7 +153,7 @@ class PositionSnapshot:
 @dataclass(frozen=True)
 class ClosedDeal:
     ticket: int
-    time: datetime
+    time: datetime      # broker server time
     entry: int          # 0 = in, 1 = out
     reason: int         # 4 = stop-loss, 5 = take-profit, 6 = stop-out, 3 = expert
     price: Decimal
@@ -187,5 +196,7 @@ class BrokerAdapter(Protocol):
                           take_profit: Decimal | None) -> BrokerResult: ...
     def close_position(self, position_ticket: int,
                        volume: Decimal | None = None) -> BrokerResult: ...
+    def order_trace(self, order_ticket: int | None, comment: str, magic_number: int,
+                    since: datetime) -> OrderTrace: ...
     def positions(self, magic_number: int | None = None) -> list[PositionSnapshot]: ...
     def history_deals(self, since: datetime, until: datetime) -> list[dict]: ...

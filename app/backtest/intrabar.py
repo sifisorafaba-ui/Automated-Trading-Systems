@@ -269,6 +269,6 @@ def strict_trades(signals, m1: M1, f: Fills, variant: str, min_rr: float = 2.0) 
         if rr < min_rr:
             continue
         out.append(Trade(variant, ee.opportunity_key(s.symbol, s.direction, s.setup_type,
-                                                     s.uid.rsplit(":", 1)[1]),
+                                                     pd.Timestamp(s.uid.rsplit(":", 1)[1])),
                          s.direction, s.setup_type, i, m1.time(i), entry, s.stop, s.target, rr))
     return out

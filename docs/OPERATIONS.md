@@ -36,7 +36,7 @@ terminal pauses that broker only.
 The supervisor checks every 30 s (`ALERT_CHECK_S`) and raises an alert for:
 
 * every **critical** audit event: unprotected position, emergency close, failed close, emergency stop, monitor failure, live account blocked;
-* a worker process exiting (it is restarted automatically with back-off);
+* a worker process exiting or freezing (it is restarted automatically with back-off);
 * an account with no heartbeat for 5 minutes while markets are open (terminal closed, Algo Trading off, worker down), and when it recovers;
 * the database becoming unreachable, and when it recovers.
 
@@ -64,7 +64,11 @@ Repeats of the same alert are suppressed for 30 minutes.
 | Algo Trading turned off in MT5 | Entries for that broker are refused before any order (retcode 10027 is detected up front). | Turn it back on in the terminal. |
 | Worker crash | The supervisor restarts it (5 s → 5 min back-off). Alert raised. | Check `logs/worker-<broker>.log` if it repeats. |
 | Database down | Workers log errors and place no orders. Broker-side stops still protect positions. Alert raised. | `docker compose up -d db`. Restore from backup if the data is damaged. |
-| Order timeout / no response | The trade stays SUBMITTED. The monitor reconciles it with the broker (adopts the position or marks it FAILED after 3 min). | Nothing; review the trade's events. |
+| Order timeout / no response / crash while sending | The order is never sent again. The monitor looks for it at the broker: adopts the position, records the close, or marks it FAILED after 3 min without a trace. Its risk stays held until then. | Nothing; review the trade's events. |
+| Terminal frozen | After 2 min (`WORKER_HANG_S`) the supervisor restarts that worker. The other broker is not affected. Broker-side stops stay in place. Alert raised. | Check that the terminal responds; restart it if it doesn't. |
+| Open trade missing from the broker's list, no closing deal | Kept open and its risk held. Critical alert after 5 min. After 60 min recorded as closed, reason `unknown`; adopted again if it reappears. | Check the ticket in MT5. |
+| One broker's worker stopped | The other broker places **no new trades** once the stopped account's balance is 5 min old, because the combined risk is unknown. Open trades stay protected. | Start it again. |
+| Entries refused with `quote_fresh` | The last quote is more than 30 s old, or the PC clock is wrong by that much. | Outside quiet hours, synchronise the Windows clock. |
 | Stop missing or loosened at the broker | The monitor re-attaches it. If it can't, the position is closed (emergency close). Critical alert. | Review why (manual edit in MT5? broker rejection?). |
 | Partial fill | The trade records the filled volume (PARTIAL_FILL event); risk is based on what was filled. | Nothing. |
 | PC restart or sleep | Everything stops; broker-side stops remain. | Start again (section 1). Disable sleep on the trading machine. |

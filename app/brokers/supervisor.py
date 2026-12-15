@@ -3,10 +3,12 @@
     python -m app.brokers.supervisor
 
 Workers are separate OS processes, so a crash, hang or terminal fault in one broker cannot
-affect the other. Restarts back off (5s -> 10s -> ... -> 5 min) and reset after a worker has
+affect the other. A worker that shows no activity for WORKER_HANG_S (liveness.py) is stopped and
+started again. Restarts back off (5s -> 10s -> ... -> 5 min) and reset after a worker has
 stayed up for 10 minutes.
 """
 
+import contextlib
 import logging
 import subprocess
 import sys
@@ -30,18 +32,29 @@ class _Child:
     backoff: float = MIN_BACKOFF_S
     restarts: int = 0
     exits: list[int] = field(default_factory=list)
+    liveness: Path | None = None      # file the worker keeps changing
+    seen: str | None = None
+    idle_s: float = 0.0               # how long it has not changed
+    hangs: int = 0
 
 
 class Supervisor:
     def __init__(self, commands: dict[str, list[str]], clock: Callable[[], float] = time.monotonic,
                  min_backoff: float = MIN_BACKOFF_S, max_backoff: float = MAX_BACKOFF_S,
                  on_exit: Callable[[str, int], None] | None = None,
-                 on_tick: Callable[[], None] | None = None, tick_every: float = 30.0):
+                 on_tick: Callable[[], None] | None = None, tick_every: float = 30.0,
+                 liveness: dict[str, Path] | None = None, hang_after_s: float = 0.0,
+                 on_hang: Callable[[str, float], None] | None = None):
         self.children = {n: _Child(n, c, backoff=min_backoff) for n, c in commands.items()}
         self.clock = clock
         self.min_backoff, self.max_backoff = min_backoff, max_backoff
         self.on_exit, self.on_tick, self.tick_every = on_exit, on_tick, tick_every
         self._next_tick = 0.0
+        self.hang_after_s, self.on_hang = hang_after_s, on_hang
+        self._last_poll: float | None = None
+        for name, path in (liveness or {}).items():
+            if name in self.children:
+                self.children[name].liveness = path
 
     def start(self) -> None:
         for child in self.children.values():
@@ -51,12 +64,44 @@ class Supervisor:
         log.info("starting %s: %s", child.name, " ".join(child.cmd))
         child.proc = subprocess.Popen(child.cmd)
         child.started_at = self.clock()
+        child.seen, child.idle_s = None, 0.0
+
+    def _check_hang(self, child: _Child, step: float) -> None:
+        """Kill a worker whose liveness file has stopped changing. Time is added up between
+        polls and each step is capped, so a PC that slept does not count as a hang."""
+        if not self.hang_after_s or child.liveness is None:
+            return
+        try:
+            seen = child.liveness.read_text()
+        except OSError:
+            seen = None
+        if seen != child.seen:
+            child.seen, child.idle_s = seen, 0.0
+            return
+        child.idle_s += min(step, 5.0)
+        if child.idle_s < self.hang_after_s:
+            return
+        log.error("%s shows no activity for %.0f s; stopping it", child.name, child.idle_s)
+        child.hangs += 1
+        idle, child.idle_s = child.idle_s, 0.0
+        child.proc.kill()
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            child.proc.wait(10)
+        child.backoff = self.min_backoff        # back as soon as possible: trades need watching
+        if self.on_hang:
+            try:
+                self.on_hang(child.name, idle)
+            except Exception:
+                log.exception("hang callback failed")
 
     def poll(self) -> None:
         """Check each child once; restart exited ones when their backoff has elapsed."""
         now = self.clock()
+        step, self._last_poll = now - (self._last_poll or now), now
         for child in self.children.values():
             if child.proc is not None:
+                if child.proc.poll() is None:
+                    self._check_hang(child, step)
                 code = child.proc.poll()
                 if code is None:
                     if now - child.started_at >= HEALTHY_AFTER_S:
@@ -126,6 +171,7 @@ def worker_commands() -> dict[str, list[str]]:
 
 
 def main() -> int:
+    from app.brokers.liveness import liveness_path
     from app.core.config import get_settings
     from app.core.logging import configure_logging
 
@@ -140,7 +186,9 @@ def main() -> int:
 
     alerts = AlertMonitor(Notifier(s), SessionLocal)
     Supervisor(cmds, on_exit=alerts.worker_exited, on_tick=alerts.tick,
-               tick_every=s.alert_check_s).run()
+               tick_every=s.alert_check_s, hang_after_s=s.worker_hang_s,
+               liveness={b: liveness_path(b) for b in ("RCG", "EXNESS")},
+               on_hang=alerts.worker_hung).run()
     return 0
 
 

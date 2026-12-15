@@ -14,12 +14,14 @@ from sqlalchemy import (
     CheckConstraint,
     Column,
     ForeignKey,
+    Index,
     Integer,
     String,
     Table,
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -33,6 +35,9 @@ _TP_SIDE = (
     "take_profit IS NULL OR (direction = 'BUY' AND take_profit > {entry}) "
     "OR (direction = 'SELL' AND take_profit < {entry})"
 )
+
+
+_USES_SETUP = "opportunity_key IS NOT NULL AND status <> 'rejected'"
 
 
 class StrategySetting(TimestampMixin, Base):
@@ -71,6 +76,8 @@ class TradingSignal(TimestampMixin, Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     # Deterministic id (strategy+version+symbol+direction+trigger bar): processed only once.
     signal_uid: Mapped[str] = mapped_column(String(100), unique=True)
+    # symbol:direction:setup type:setup bar. The same for every strategy that sees this setup.
+    opportunity_key: Mapped[str | None] = mapped_column(String(120), index=True)
     strategy_setting_id: Mapped[int] = mapped_column(ForeignKey("strategy_settings.id"))
     account_id: Mapped[int] = mapped_column(ForeignKey("trading_accounts.id"), index=True)
     instrument_id: Mapped[int] = mapped_column(ForeignKey("instruments.id"), index=True)
@@ -111,6 +118,10 @@ class Trade(TimestampMixin, Base):
         CheckConstraint(_SL_SIDE.format(sl="initial_stop_loss", entry="requested_price"),
                         name="initial_sl_side"),
         CheckConstraint(_TP_SIDE.format(entry="requested_price"), name="tp_side"),
+        # One trade per setup and account, whichever strategy found it. A trade the broker
+        # refused does not use the setup up; one whose outcome was unclear does.
+        Index("uq_trades_account_opportunity", "account_id", "opportunity_key", unique=True,
+              postgresql_where=text(_USES_SETUP), sqlite_where=text(_USES_SETUP)),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -119,6 +130,7 @@ class Trade(TimestampMixin, Base):
     instrument_id: Mapped[int] = mapped_column(ForeignKey("instruments.id"), index=True)
     broker_symbol_id: Mapped[int] = mapped_column(ForeignKey("broker_symbols.id"))
     signal_id: Mapped[int | None] = mapped_column(ForeignKey("trading_signals.id"))
+    opportunity_key: Mapped[str | None] = mapped_column(String(120))
     strategy_setting_id: Mapped[int | None] = mapped_column(ForeignKey("strategy_settings.id"))
     direction: Mapped[Direction] = mapped_column(enum_col(Direction))
     volume: Mapped[Decimal] = mapped_column(Volume)

@@ -4,7 +4,7 @@ Runs inside the supervisor (one process, so nothing is sent twice) every ALERT_C
 
 * every new CRITICAL audit event (unprotected position, emergency close or stop, failed
   monitor, live-account block, ...), de-duplicated per action/account for 30 minutes;
-* a worker process that exits (reported by the supervisor itself);
+* a worker process that exits or freezes (reported by the supervisor itself);
 * a broker heartbeat older than 5 minutes while markets are open, and its recovery;
 * the database being unreachable, and its recovery.
 
@@ -123,6 +123,13 @@ class AlertMonitor:
         if self._once(f"exit:{name}", now):
             self.notifier.send(f"{name} worker stopped",
                                f"exit code {code}; the supervisor is restarting it", now)
+
+    def worker_hung(self, name: str, idle_s: float, now: datetime | None = None) -> None:
+        now = now or datetime.now(UTC)
+        if self._once(f"hang:{name}", now):
+            self.notifier.send(f"{name} worker was frozen",
+                               f"no activity for {idle_s:.0f} s (is the MT5 terminal responding?); "
+                               f"restarted. Stops already at the broker stay in place", now)
 
     def tick(self, now: datetime | None = None) -> None:
         from sqlalchemy import func, select

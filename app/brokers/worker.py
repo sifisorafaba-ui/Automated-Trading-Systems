@@ -37,6 +37,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.analysis.cache import AnalysisCache
 from app.analysis.service import ANALYSIS_BARS, analyze_if_stale, engine_from_db
 from app.brokers.interfaces import AccountSnapshot, BrokerAdapter, BrokerError
+from app.brokers.liveness import Liveness, liveness_path
 from app.brokers.market_monitor import MarketMonitor
 from app.brokers.mt5_adapter import TerminalNotRunning
 from app.brokers.symbols import SYMBOL_TRADE_MODE_DISABLED, discover
@@ -98,12 +99,14 @@ class WorkerBlocked(Exception):
 class BrokerWorker:
     def __init__(self, broker_code: BrokerCode, adapter: BrokerAdapter,
                  session_factory: sessionmaker, settings: Settings,
-                 now: Callable[[], datetime] = lambda: datetime.now(UTC)):
+                 now: Callable[[], datetime] = lambda: datetime.now(UTC),
+                 beat: Callable[[], None] = lambda: None):
         self.broker_code = BrokerCode(broker_code)
         self.adapter = adapter
         self.Session = session_factory
         self.settings = settings
         self.now = now
+        self.beat = beat                                 # "still alive", see liveness.py
         self.terminal_path = settings.terminal_path(self.broker_code.value)
         self.connected = False
         self.blocked = False
@@ -298,8 +301,12 @@ class BrokerWorker:
         log.info("%s worker starting (terminal %s)", self.broker_code, self.terminal_path)
         try:
             while not stop.is_set():
-                status = self.tick()
-                stop.wait(self.next_delay_s(status))
+                self.beat()
+                left = self.next_delay_s(self.tick())
+                while left > 0 and not stop.is_set():    # long waits must not look like a hang
+                    self.beat()
+                    stop.wait(min(left, 5.0))
+                    left -= 5.0
         finally:
             self._drop_connection()
             log.info("%s worker stopped", self.broker_code)
@@ -330,6 +337,7 @@ class BrokerWorker:
         self.blocked = False
         self._connected_at, self._deep_check = self.now(), True
         self._last_history_sync = None
+        self.monitor.reset()
         self._set_status(ConnectionStatus.CONNECTED, None)
 
     def _upsert_account(self, db: Session, broker: Broker, snap: AccountSnapshot):
@@ -627,6 +635,7 @@ class BrokerWorker:
                     sig = signals.record(db, m, account, ev, self._source)
                 if sig is not None and sig.status is SignalStatus.CONFIRMED:
                     if self._execution_allowed(db):
+                        db.commit()              # the signal survives whatever happens next
                         self._execute(db, sig)
                     else:
                         self._shadow_risk(db, sig)
@@ -654,6 +663,7 @@ class BrokerWorker:
         engine = engine_from_db(db)
         for m in mappings:
             for tf in Timeframe:
+                self.beat()
                 try:
                     with db.begin_nested():
                         analyze_if_stale(db, m, tf, account.server_utc_offset_min,
@@ -778,10 +788,13 @@ def main(argv: list[str] | None = None) -> int:
 
     from app.brokers.mt5_adapter import MT5Adapter
 
-    adapter = MT5Adapter(mt5, path, settings.mt5_connect_timeout_ms,
+    live = Liveness(liveness_path(args.broker))
+    live.beat()
+    adapter = MT5Adapter(live.wrap(mt5), path, settings.mt5_connect_timeout_ms,
                          allow_live_orders=settings.live_trading_allowed,
                          auto_launch=settings.mt5_auto_launch)
-    worker = BrokerWorker(BrokerCode(args.broker), adapter, SessionLocal, settings)
+    worker = BrokerWorker(BrokerCode(args.broker), adapter, SessionLocal, settings,
+                          beat=live.beat)
     if args.once:
         status = worker.tick()
         worker._drop_connection()

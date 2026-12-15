@@ -50,6 +50,12 @@ class Settings(BaseSettings):
     max_margin_usage_pct: float = Field(50.0, gt=0, le=100)
     # A RESERVED reservation with no trade after this many minutes is released.
     reservation_timeout_min: int = Field(5, ge=1)
+    # New entries need a quote and, for the portfolio limits, every other active account's
+    # balance at most this old.
+    risk_max_quote_age_s: int = Field(30, ge=2)
+    risk_max_snapshot_age_s: int = Field(300, ge=30)
+    # Longest wait for the other broker's worker to finish reserving risk.
+    risk_lock_timeout_ms: int = Field(5000, ge=100)
 
     # Dashboard / API login (Phase 8). Keep auth on; turning it off makes every request an
     # operator - only for tests.
@@ -61,7 +67,15 @@ class Settings(BaseSettings):
     magic_number: int = 515001                 # marks this system's orders in MT5
     order_verify_attempts: int = Field(6, ge=1)
     order_verify_delay_s: float = Field(0.5, ge=0)
-    submitted_timeout_min: int = Field(3, ge=1)   # SUBMITTED without a position -> FAILED
+    # An order the broker shows no trace of (no position, order or deal) for this long, while
+    # connected -> FAILED. A fill that still appears later is adopted.
+    submitted_timeout_min: int = Field(3, ge=1)
+    # Give up, before anything is sent, if this long passed since the price was checked.
+    order_max_prepare_s: float = Field(10.0, gt=0, le=120)
+    # An open trade whose position AND closing deal are both missing: alert after the first,
+    # record it as closed for an unknown reason after the second. Its risk stays held until then.
+    position_missing_alert_min: int = Field(5, ge=1)
+    position_missing_close_min: int = Field(60, ge=5)
 
     # News (Phase 7). Provider: "csv" for now; a licensed feed adapter plugs in here.
     news_provider: str | None = None
@@ -102,6 +116,9 @@ class Settings(BaseSettings):
     # WORKER_HISTORY_REFRESH_S cycle. Entry rules are the same either way.
     strategy_on_bar_close: bool = True
     mt5_connect_timeout_ms: int = Field(60_000, ge=5_000)
+    # The supervisor restarts a worker that has shown no activity for this long, for example
+    # one stuck in a terminal call that never returns. 0 = off.
+    worker_hang_s: int = Field(120, ge=0)
     # false: workers only attach to a terminal you have opened; true: they start it themselves.
     mt5_auto_launch: bool = False
 
@@ -125,6 +142,10 @@ class Settings(BaseSettings):
             raise ValueError("MAX_DAILY_LOSS_PCT cannot exceed MAX_DRAWDOWN_PCT")
         if self.market_poll_s > self.worker_heartbeat_s:
             raise ValueError("MARKET_POLL_S cannot exceed WORKER_HEARTBEAT_S")
+        if self.worker_hang_s and self.worker_hang_s * 1000 < self.mt5_connect_timeout_ms + 30_000:
+            raise ValueError("WORKER_HANG_S must exceed MT5_CONNECT_TIMEOUT_MS by at least 30 s")
+        if self.position_missing_close_min <= self.position_missing_alert_min:
+            raise ValueError("POSITION_MISSING_CLOSE_MIN must exceed POSITION_MISSING_ALERT_MIN")
         return self
 
 

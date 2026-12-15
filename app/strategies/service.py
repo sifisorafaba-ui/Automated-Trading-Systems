@@ -31,7 +31,12 @@ from app.models import (
     TradingSignal,
 )
 from app.services.reporting import audit
-from app.strategies.interfaces import NoTrade, SignalCandidate, SymbolContext
+from app.strategies.interfaces import (
+    NoTrade,
+    SignalCandidate,
+    SymbolContext,
+    opportunity_key,
+)
 from app.strategies.mtf_price_action import NAME, MtfPriceActionStrategy
 
 SIGNAL_TTL = timedelta(minutes=10)
@@ -109,7 +114,9 @@ def record(db: Session, bs: BrokerSymbol, account: TradingAccount, ev: Evaluatio
     status = SignalStatus.REJECTED if cand.rejection_reason else SignalStatus.CONFIRMED
     a = ev.view.by_timeframe
     sig = TradingSignal(
-        signal_uid=uid, strategy_setting_id=ev.strategy_setting_id, account_id=account.id,
+        signal_uid=uid, opportunity_key=opportunity_key(
+            bs.symbol, cand.direction.value, cand.setup_type, cand.setup_time),
+        strategy_setting_id=ev.strategy_setting_id, account_id=account.id,
         instrument_id=bs.instrument_id, broker_symbol_id=bs.id, direction=cand.direction,
         setup_type=cand.setup_type, trigger_timeframe=cand.trigger_timeframe,
         trigger_bar_time=cand.trigger_bar_time, d1_bias=a[Timeframe.D1].bias,

@@ -18,7 +18,7 @@ import pandas as pd
 
 from app.analysis.interfaces import MultiTimeframeView
 from app.domain import Bias, Direction, Timeframe
-from app.strategies.interfaces import NoTrade, SymbolContext
+from app.strategies.interfaces import NoTrade, SymbolContext, opportunity_key
 from app.strategies.mtf_price_action import (
     MtfPriceActionStrategy,
     _mirror_event,
@@ -75,11 +75,6 @@ class Levels:
     target: float | None
     rr: float | None
     rejection: str | None
-
-
-def opportunity_key(symbol: str, direction: str, setup_type: str, setup_time) -> str:
-    """One identity for a setup whichever strategy trades it."""
-    return f"{symbol}:{direction}:{setup_type}:{pd.Timestamp(setup_time):%Y%m%dT%H%M}"
 
 
 def prepare(view: MultiTimeframeView, ctx: SymbolContext, now: datetime,

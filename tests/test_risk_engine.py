@@ -89,7 +89,8 @@ def test_shadow_sizes_and_reports_without_reserving(db, world):
     assert d.volume == D("0.09") and d.risk_amount == D("93.60")
     assert d.risk_pct_of_equity == D("0.9348")
     assert d.reservation_id is None
-    assert set(d.checks) == {"controls", "settings_approved", "signal_state", "news_blackout",
+    assert set(d.checks) == {"controls", "settings_approved", "signal_state", "arbitration",
+                             "quote_fresh", "news_blackout",
                              "spread", "price_vs_levels", "risk_reward", "sizing",
                              "open_trades", "consecutive_losses", "daily_loss", "drawdown",
                              "portfolio_risk", "correlation", "margin"}

@@ -4,7 +4,7 @@ Same numbers as the risk tests: BUY gold at the ask 2650.40, stop 2640, target 2
 equity 10,012.50 -> 0.09 lots risking 93.60.
 """
 
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from decimal import Decimal as D
 
 import pytest
@@ -81,8 +81,8 @@ def test_order_opens_with_verified_stop(db, world):
     assert t.status is TradeStatus.OPEN and t.stop_verified_at is not None
     assert (t.volume, t.stop_loss, t.take_profit) == (D("0.09"), D("2640"), D("2680"))
     assert t.broker_position_ticket and t.fill_price == D("2650.4")
-    assert events(db, t.id) == [TradeEventType.ORDER_SUBMITTED, TradeEventType.FILLED,
-                                TradeEventType.STOP_VERIFIED]
+    assert events(db, t.id) == [TradeEventType.ORDER_SENDING, TradeEventType.ORDER_SUBMITTED,
+                                TradeEventType.FILLED, TradeEventType.STOP_VERIFIED]
     req = world["fake"].sent[-1]
     assert req["sl"] == 2640.0 and req["tp"] == 2680.0 and req["comment"] == f"ats:{t.id}"
     res = db.scalar(select(RiskReservation).where(RiskReservation.signal_id == sig.id))
@@ -130,12 +130,14 @@ def test_timeout_is_reconciled_by_the_monitor(db, world):
     assert out.status == "submitted"
     t = db.get(Trade, out.trade_id)
     assert t.status is TradeStatus.SUBMITTED
-    assert monitor(db, world)["failed"] == 0               # too early to give up
-    # trade.created_at is set by the database clock (real time), the fake clock is behind it
-    rep = TradeMonitor(ON).run(db, world["acc"].id, world["adapter"],
-                               datetime.now(UTC) + timedelta(minutes=5))
-    db.commit()
-    assert rep["failed"] == 1
+    mon = TradeMonitor(ON)                                 # the worker keeps one monitor
+
+    def look(minutes):
+        return mon.run(db, world["acc"].id, world["adapter"],
+                       world["fake"].now + timedelta(minutes=minutes))
+    assert look(0)["failed"] == 0                          # too early to give up
+    assert look(2)["failed"] == 0
+    assert look(3)["failed"] == 1
     db.refresh(t)
     assert t.status is TradeStatus.FAILED
     assert db.scalar(select(RiskReservation.status).where(

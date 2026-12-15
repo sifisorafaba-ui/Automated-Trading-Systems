@@ -1,35 +1,45 @@
 """(9) Trade Monitoring Service — runs every worker cycle, whatever the controls say.
 
 For this worker's account:
-* SUBMITTED trades: adopt the position once visible; after `submitted_timeout_min` with no
-  position, mark FAILED and release the risk (or finalise, if it already opened and closed).
+* PENDING trades were never sent (SUBMITTED is saved before sending): FAILED, risk released.
+* SUBMITTED trades: adopt the position once visible. If the broker's records show the order was
+  refused, or show no trace of it for `submitted_timeout_min` while connected, mark FAILED and
+  release the risk. If it opened and already closed, record the close. Never sent again.
 * OPEN / UNPROTECTED trades with a live position: verify the broker stop every cycle
   (protection.py), then apply trade management if enabled (break-even, ATR trailing). Stops
   only ever move in the protective direction.
-* Trades whose position has gone: read the broker's deals, record close price, reason
-  (stop-loss / take-profit / stop-out / manual / emergency), P/L incl. commission and swap,
-  R multiple; release the reservation.
-* Positions carrying our magic number but unknown to the database are reported (CRITICAL if
-  they have no stop), never silently adopted or closed.
+* Trades whose position has gone: closed only when the broker's deals show it. Record close
+  price, reason (stop-loss / take-profit / stop-out / manual / emergency), P/L incl. commission
+  and swap, R multiple; release the reservation. No position and no closing deal: the risk stays
+  held and the operator is alerted.
+* A position that turns up for a trade already written off (our comment or order ticket, same
+  symbol and direction) is adopted and protected again, with a CRITICAL alert.
+* Other positions carrying our magic number are reported (CRITICAL if they have no stop), never
+  silently adopted or closed.
+* One trade failing a check never stops the others from being checked.
 * Close-all (operator action): closes every position with our magic number.
 """
 
+import logging
+import re
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import false, or_, select
 from sqlalchemy.orm import Session
 
+from app.brokers.interfaces import BrokerResult
 from app.core.config import Settings
 from app.domain import (
     AuditCategory,
     Direction,
     Severity,
+    SignalStatus,
     Timeframe,
     TradeEventType,
     TradeStatus,
 )
-from app.execution.engine import adopt_position, comment_for
+from app.execution.engine import adopt_position, broker_time_utc, comment_for
 from app.execution.protection import ensure_protection, event, point
 from app.models import (
     BrokerSymbol,
@@ -38,11 +48,16 @@ from app.models import (
     StrategySetting,
     Trade,
     TradingControl,
+    TradingSignal,
 )
 from app.risk.engine import release
 from app.services.reporting import audit
 
-LIVE = (TradeStatus.SUBMITTED, TradeStatus.OPEN, TradeStatus.UNPROTECTED)
+log = logging.getLogger(__name__)
+
+WATCHED = (TradeStatus.PENDING, TradeStatus.SUBMITTED, TradeStatus.OPEN,
+           TradeStatus.UNPROTECTED)
+OUR_COMMENT = re.compile(r"^ats:(\d+)$")
 CLOSE_REASONS = {4: "stop_loss", 5: "take_profit", 6: "stop_out", 3: "system", 0: "manual",
                  1: "manual", 2: "manual"}
 
@@ -55,42 +70,42 @@ class TradeMonitor:
     def __init__(self, settings: Settings):
         self.s = settings
         self._reported_unknown: set[int] = set()
+        self._check_failed: set[int] = set()
+        self._absent: dict[int, datetime] = {}     # trade id -> first seen without a trace
+        self._absent_alerted: set[int] = set()
+
+    def reset(self) -> None:
+        """After reconnecting: a terminal that has just come back may not show everything yet,
+        so "missing since" starts again."""
+        self._absent.clear()
 
     def run(self, db: Session, account_id: int, adapter, now: datetime,
             source: str = "monitor") -> dict:
-        positions = {p.ticket: p for p in adapter.positions(self.s.magic_number)}
-        trades = db.scalars(select(Trade).where(Trade.account_id == account_id,
-                                                Trade.status.in_(LIVE))).all()
-        report = {"positions": len(positions), "trades": len(trades), "adopted": 0,
-                  "closed": 0, "failed": 0, "protected": 0, "unprotected": 0, "unknown": 0}
-        known = set()
-        for t in trades:
-            bs = db.get(BrokerSymbol, t.broker_symbol_id)
-            if t.broker_position_ticket:
-                known.add(t.broker_position_ticket)
-            if t.status is TradeStatus.SUBMITTED:
-                self._submitted(db, t, bs, adapter, now, source, report, known)
-                continue
-            pos = positions.get(t.broker_position_ticket)
-            if pos is None:
-                self._finalise(db, t, adapter, now, source)
-                report["closed"] += 1
-                continue
-            # Live values for the dashboard (it never talks to MT5 itself).
-            t.management_state = {**(t.management_state or {}), "live": {
-                "price": str(pos.price_current) if pos.price_current is not None else None,
-                "profit": str(pos.profit), "broker_stop": str(pos.stop_loss),
-                "at": now.isoformat()}}
-            if ensure_protection(db, t, pos, adapter, bs.digits, now, source,
-                                 self.s.magic_number):
-                report["protected"] += 1
-                if t.status is TradeStatus.OPEN:
-                    self._manage(db, t, pos, bs, adapter, now, source)
-            else:
-                report["unprotected"] += 1
+        snaps = adapter.positions(self.s.magic_number)
+        positions = {p.ticket: p for p in snaps}
+        by_id = {**{p.identifier: p for p in snaps if p.identifier}, **positions}
+        ids = list(db.scalars(select(Trade.id).where(
+            Trade.account_id == account_id, Trade.status.in_(WATCHED)).order_by(Trade.id)))
+        report = {"positions": len(positions), "trades": len(ids), "adopted": 0, "closed": 0,
+                  "failed": 0, "protected": 0, "unprotected": 0, "unknown": 0, "missing": 0,
+                  "errors": 0}
+        known: set[int] = set()
+        for trade_id in ids:
+            def check(trade_id=trade_id):
+                self._check(db, db.get(Trade, trade_id), by_id, adapter, now, source, report,
+                            known)
+            self._guarded(db, trade_id, account_id, source, report, check)
 
         for ticket, pos in positions.items():
-            if ticket not in known and ticket not in self._reported_unknown:
+            if ticket in known or pos.identifier in known:
+                continue
+            t = self._written_off(db, account_id, pos)
+            if t is not None:
+                def adopt(t=t, pos=pos):
+                    self._adopt_late(db, t, pos, adapter, now, source)
+                    report["adopted"] += 1
+                self._guarded(db, t.id, account_id, source, report, adopt)
+            elif ticket not in self._reported_unknown:
                 self._reported_unknown.add(ticket)
                 report["unknown"] += 1
                 audit(db, AuditCategory.EXECUTION, source, "unknown_position",
@@ -99,48 +114,197 @@ class TradeMonitor:
                       Severity.CRITICAL if pos.stop_loss is None else Severity.WARNING,
                       account_id=account_id)
 
-        ctl = db.get(TradingControl, 1)
+        ctl = db.get(TradingControl, 1, populate_existing=True)
         if ctl is not None and ctl.close_all_requested_at is not None:
+            trades = db.scalars(select(Trade).where(Trade.id.in_(ids))).all()
             self._close_all(db, ctl, positions, trades, adapter, source, account_id)
         db.flush()
         return report
 
+    def _guarded(self, db, trade_id, account_id, source, report, fn) -> None:
+        """Run one trade's check and save it. A failure is rolled back, reported once until the
+        check works again, and the remaining trades are still checked."""
+        try:
+            fn()
+            db.commit()
+            self._check_failed.discard(trade_id)
+        except Exception as exc:
+            db.rollback()
+            report["errors"] += 1
+            log.exception("check of trade %s failed", trade_id)
+            if trade_id not in self._check_failed:
+                self._check_failed.add(trade_id)
+                audit(db, AuditCategory.EXECUTION, source, "trade_check_failed",
+                      f"Trade {trade_id} could not be checked: {type(exc).__name__}: {exc}",
+                      Severity.CRITICAL, account_id=account_id, trade_id=trade_id)
+                db.commit()
+
+    def _check(self, db, t, by_id, adapter, now, source, report, known) -> None:
+        bs = db.get(BrokerSymbol, t.broker_symbol_id)
+        if t.broker_position_ticket:
+            known.add(t.broker_position_ticket)
+        if t.status in (TradeStatus.PENDING, TradeStatus.SUBMITTED):
+            self._unresolved(db, t, bs, adapter, now, source, report, known)
+            return
+        pos = by_id.get(t.broker_position_ticket) or by_id.get(self._position_id(t))
+        if pos is None:
+            self._gone(db, t, adapter, now, source, report)
+            return
+        self._absent.pop(t.id, None)
+        self._absent_alerted.discard(t.id)
+        known.add(pos.ticket)
+        if pos.ticket != t.broker_position_ticket:     # the broker reopened it, e.g. for swap
+            t.broker_position_ticket = pos.ticket
+        # Live values for the dashboard (it never talks to MT5 itself).
+        t.management_state = {**(t.management_state or {}), "live": {
+            "price": str(pos.price_current) if pos.price_current is not None else None,
+            "profit": str(pos.profit), "broker_stop": str(pos.stop_loss),
+            "at": now.isoformat()}}
+        if ensure_protection(db, t, pos, adapter, bs.digits, now, source, self.s.magic_number):
+            report["protected"] += 1
+            if t.status is TradeStatus.OPEN:
+                self._manage(db, t, pos, bs, adapter, now, source)
+        else:
+            report["unprotected"] += 1
+
     # ---- states -------------------------------------------------------------------------
-    def _submitted(self, db, t, bs, adapter, now, source, report, known):
+    @staticmethod
+    def _position_id(t: Trade) -> int | None:
+        """The id the broker files this position's deals under."""
+        return (t.management_state or {}).get("position_id") or t.broker_position_ticket
+
+    def _missing_for(self, t: Trade, now: datetime) -> timedelta:
+        return now - self._absent.setdefault(t.id, now)
+
+    def _unresolved(self, db, t, bs, adapter, now, source, report, known):
         pos = adapter.find_position(bs.symbol, t.broker_order_ticket, comment_for(t.id))
         if pos is not None:
+            self._absent.pop(t.id, None)
             adopt_position(db, t, pos, adapter, bs, now, source, self.s.magic_number)
             known.add(pos.ticket)
             report["adopted"] += 1
             return
-        age = now - _utc(t.created_at) if t.created_at else timedelta(0)
-        if age < timedelta(minutes=self.s.submitted_timeout_min):
+        if t.status is TradeStatus.PENDING:
+            # Another process could be preparing it this second; after a minute nobody is.
+            if now - _utc(t.created_at) > timedelta(minutes=1):
+                self._fail(db, t, now, source, report, "the order was never sent")
             return
-        deals = adapter.position_deals(t.broker_order_ticket) if t.broker_order_ticket else []
-        if deals:   # it opened and already closed between cycles
-            t.broker_position_ticket = t.broker_order_ticket
-            self._finalise(db, t, adapter, now, source, deals)
-            report["closed"] += 1
+        trace = adapter.order_trace(t.broker_order_ticket, comment_for(t.id),
+                                    self.s.magic_number, _utc(t.created_at))
+        if trace.state == "refused":
+            self._fail(db, t, now, source, report, f"refused by the broker ({trace.detail})")
             return
+        if trace.state == "filled":
+            deals = adapter.position_deals(trace.position_id)
+            if any(d.entry == 1 for d in deals):       # opened and closed between two checks
+                t.broker_position_ticket = trace.position_id
+                self._finalise(db, t, deals, now, source)
+                report["closed"] += 1
+                return
+        waited = self._missing_for(t, now)
+        limit = timedelta(minutes=self.s.submitted_timeout_min)
+        if waited < limit:
+            return
+        if trace.state == "absent":
+            self._fail(db, t, now, source, report,
+                       f"no trace of the order at the broker for {waited.total_seconds() / 60:.0f}"
+                       " min")
+            return
+        report["missing"] += 1                         # it exists: the risk stays held
+        self._alert_once(db, t, source, "order_unresolved",
+                         f"Trade {t.id}: the broker shows the order as {trace.state} "
+                         f"({trace.detail}) but no position yet; its risk stays held")
+
+    def _fail(self, db, t, now, source, report, reason):
+        self._absent.pop(t.id, None)
         t.status = TradeStatus.FAILED
-        event(db, t, TradeEventType.RECONCILED, payload={"result": "no position, no deals"})
-        self._release(db, t, "order never produced a position", now)
+        event(db, t, TradeEventType.RECONCILED, payload={"result": reason})
+        self._release(db, t, reason, now)
+        signal = db.get(TradingSignal, t.signal_id) if t.signal_id else None
+        if signal is not None and signal.status in (SignalStatus.CONFIRMED,
+                                                    SignalStatus.EXPIRED):
+            signal.status, signal.rejection_reason = SignalStatus.REJECTED, reason[:200]
         report["failed"] += 1
         audit(db, AuditCategory.EXECUTION, source, "order_failed",
-              f"Trade {t.id}: no position after {age.total_seconds() / 60:.0f} min; "
-              f"marked FAILED and risk released", Severity.WARNING,
+              f"Trade {t.id}: {reason}; marked FAILED and risk released", Severity.WARNING,
               account_id=t.account_id, trade_id=t.id)
 
-    def _finalise(self, db, t, adapter, now, source, deals=None):
-        deals = deals if deals is not None else adapter.position_deals(t.broker_position_ticket)
-        outs = [d for d in deals if d.entry == 1]
+    def _alert_once(self, db, t, source, action, message):
+        if t.id not in self._absent_alerted:
+            self._absent_alerted.add(t.id)
+            audit(db, AuditCategory.EXECUTION, source, action, message, Severity.CRITICAL,
+                  account_id=t.account_id, trade_id=t.id)
+
+    def _gone(self, db, t, adapter, now, source, report):
+        """The position is not in the broker's list. It is closed when the deals say so."""
+        deals = adapter.position_deals(self._position_id(t))
+        closed = sum((d.volume for d in deals if d.entry == 1), Decimal(0))
+        waited = self._missing_for(t, now)
+        give_up = waited >= timedelta(minutes=self.s.position_missing_close_min)
+        if closed >= t.volume or give_up:
+            if closed < t.volume:
+                audit(db, AuditCategory.EXECUTION, source, "position_lost",
+                      f"Trade {t.id}: neither the position nor its closing deal was seen for "
+                      f"{waited.total_seconds() / 60:.0f} min; recorded as closed, reason "
+                      f"unknown. Check ticket {t.broker_position_ticket} in MT5",
+                      Severity.CRITICAL, account_id=t.account_id, trade_id=t.id)
+            self._absent.pop(t.id, None)
+            self._finalise(db, t, deals, now, source, unknown=closed < t.volume)
+            report["closed"] += 1
+            return
+        report["missing"] += 1
+        if waited >= timedelta(minutes=self.s.position_missing_alert_min):
+            self._alert_once(db, t, source, "position_missing",
+                             f"Trade {t.id}: ticket {t.broker_position_ticket} is not in the "
+                             f"broker's list and no closing deal is shown; risk stays held")
+
+    def _written_off(self, db, account_id, pos) -> Trade | None:
+        """The trade a position belongs to, if we had given up on that trade."""
+        m = OUR_COMMENT.match(pos.comment or "")
+        refs = [x for x in (pos.ticket, pos.identifier) if x]
+        found = list(db.scalars(select(Trade).where(
+            Trade.account_id == account_id, or_(
+                Trade.id == int(m[1]) if m else false(),
+                Trade.broker_order_ticket.in_(refs), Trade.broker_position_ticket.in_(refs)))))
+        for t in found:
+            bs = db.get(BrokerSymbol, t.broker_symbol_id)
+            gave_up = t.status in (TradeStatus.FAILED, TradeStatus.REJECTED) or (
+                t.status is TradeStatus.CLOSED and t.close_reason == "unknown")
+            if gave_up and bs.symbol == pos.symbol and t.direction is pos.direction:
+                return t
+        return None
+
+    def _adopt_late(self, db, t, pos, adapter, now, source):
+        was = t.status.value
+        clash = t.opportunity_key and db.scalar(select(Trade.id).where(
+            Trade.account_id == t.account_id, Trade.opportunity_key == t.opportunity_key,
+            Trade.id != t.id, Trade.status != TradeStatus.REJECTED))
+        if clash:
+            t.opportunity_key = None             # keep both: being protected matters more
+        t.closed_at = t.close_price = t.close_reason = t.realized_pnl = t.r_multiple = None
+        bs = db.get(BrokerSymbol, t.broker_symbol_id)
+        status = adopt_position(db, t, pos, adapter, bs, now, source, self.s.magic_number)
+        audit(db, AuditCategory.EXECUTION, source, "late_position_adopted",
+              f"Trade {t.id} was {was} but ticket {pos.ticket} {pos.symbol} is open at the "
+              f"broker; now watched again ({status})", Severity.CRITICAL,
+              account_id=t.account_id, trade_id=t.id)
+
+    def _finalise(self, db, t, deals, now, source, unknown=False):
+        outs, ins = ([d for d in deals if d.entry == e] for e in (1, 0))
+        if t.fill_price is None and ins:             # closed before we ever saw the position
+            t.fill_price = ins[0].price
+            t.opened_at = broker_time_utc(db, t.account_id, ins[0].time)
+            signal = db.get(TradingSignal, t.signal_id) if t.signal_id else None
+            if signal is not None:
+                signal.status = SignalStatus.EXECUTED
         realized = sum((d.profit + d.commission + d.swap for d in deals), Decimal(0))
         t.commission = sum((d.commission for d in deals), Decimal(0))
         t.swap = sum((d.swap for d in deals), Decimal(0))
         t.realized_pnl = realized
         if outs:
             last = max(outs, key=lambda d: d.time)
-            t.close_price, t.closed_at = last.price, last.time
+            t.close_price = last.price
+            t.closed_at = broker_time_utc(db, t.account_id, last.time)
             reason = CLOSE_REASONS.get(last.reason, f"reason_{last.reason}")
         else:
             t.closed_at, reason = now, "unknown"
@@ -148,6 +312,8 @@ class TradeMonitor:
             reason = "emergency"
         if (t.management_state or {}).get("close_all"):
             reason = "close_all"
+        if unknown:
+            reason = "unknown"
         t.close_reason = reason
         t.r_multiple = (realized / t.planned_risk_amount).quantize(Decimal("0.01")) \
             if t.planned_risk_amount else None
@@ -223,8 +389,12 @@ class TradeMonitor:
     def _close_all(self, db, ctl, positions, trades, adapter, source, account_id):
         by_ticket = {t.broker_position_ticket: t for t in trades if t.broker_position_ticket}
         for ticket, pos in positions.items():
-            res = adapter.close_position(ticket, magic_number=self.s.magic_number,
-                                         comment="ats:close_all")
+            try:
+                res = adapter.close_position(ticket, magic_number=self.s.magic_number,
+                                             comment="ats:close_all")
+            except Exception as exc:         # keep going: the other positions still need closing
+                log.exception("close-all failed for ticket %s", ticket)
+                res = BrokerResult(False, -1, f"{type(exc).__name__}: {exc}")
             t = by_ticket.get(ticket)
             if t is not None:
                 t.management_state = {**(t.management_state or {}), "close_all": True}

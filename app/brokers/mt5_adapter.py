@@ -17,7 +17,7 @@ are converted to real UTC using the server offset measured from a live tick.
 import contextlib
 import os
 import time as _time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -32,6 +32,7 @@ from app.brokers.interfaces import (
     MarketTick,
     OrderPlacementDisabled,
     OrderRequest,
+    OrderTrace,
     PositionSnapshot,
     Quote,
     SymbolSpec,
@@ -49,6 +50,12 @@ ORDER_TIME_GTC = 0
 ORDER_FILLING_FOK, ORDER_FILLING_IOC, ORDER_FILLING_RETURN = 0, 1, 2
 SYMBOL_FILLING_FOK, SYMBOL_FILLING_IOC = 1, 2        # bits of symbol_info().filling_mode
 RETCODE_OK = {10008, 10009, 10010}                    # placed, done, done partially
+# Answers that mean the order was refused and does not exist. Anything else that is not a
+# success (timeout, processing error, no connection, an unknown code, no answer at all) is
+# ambiguous: the order may exist, so it is looked up and never sent again.
+RETCODE_REFUSED = {10004, 10006, 10007, *range(10013, 10028), 10029, 10030, *range(10032, 10047)}
+ORDER_STATES_REFUSED = {2, 5, 6}                      # canceled, rejected, expired
+ORDER_STATES_FILLED = {3, 4}                          # partial, filled
 COMMENT_MAX = 31                                      # MT5 truncates longer comments
 # DEAL_TYPE_BALANCE, CREDIT, CORRECTION, BONUS: money in/out that is not trading P/L.
 CASH_FLOW_TYPES = {2, 3, 5, 6}
@@ -327,13 +334,48 @@ class MT5Adapter:
                 if magic_number is None or p.magic == magic_number]
 
     def position(self, ticket: int) -> PositionSnapshot | None:
-        raw = self.mt5.positions_get(ticket=ticket)
+        raw = self._rows(self.mt5.positions_get(ticket=ticket), "positions_get")
         return self._position(raw[0]) if raw else None
+
+    def _rows(self, raw, what: str):
+        """None can mean "nothing matches" or "the call failed". Only the first is an empty
+        list: a failed call must never be read as "the position is gone"."""
+        if raw is not None:
+            return raw
+        err = self.mt5.last_error()
+        if err and err[0] == 1:
+            return ()
+        raise BrokerError(f"{what} failed: {err}")
+
+    def order_trace(self, order_ticket: int | None, comment: str, magic_number: int,
+                    since: datetime) -> OrderTrace:
+        """Look for an order in the broker's own records: working orders, then deals, then
+        order history. `since` is UTC; the window is widened for any server time zone."""
+        def ours(o, ticket_attr="ticket") -> bool:
+            if order_ticket and getattr(o, ticket_attr, None) == order_ticket:
+                return True
+            return o.magic == magic_number and o.comment == comment
+
+        for o in self._rows(self.mt5.orders_get(), "orders_get"):
+            if ours(o):
+                return OrderTrace("working", detail=f"order {o.ticket} still working")
+        lo, hi = since - timedelta(days=1), since + timedelta(days=30)
+        for d in self._rows(self.mt5.history_deals_get(lo, hi), "history_deals_get"):
+            if d.entry == 0 and ours(d, "order"):
+                return OrderTrace("filled", d.position_id, f"deal {d.ticket}")
+        for o in self._rows(self.mt5.history_orders_get(lo, hi), "history_orders_get"):
+            if ours(o):
+                if o.state in ORDER_STATES_REFUSED:
+                    return OrderTrace("refused", detail=f"order {o.ticket} state {o.state}")
+                if o.state in ORDER_STATES_FILLED:
+                    return OrderTrace("filled", o.position_id, f"order {o.ticket}")
+                return OrderTrace("working", detail=f"order {o.ticket} state {o.state}")
+        return OrderTrace("absent")
 
     def find_position(self, symbol: str, order_ticket: int | None,
                       comment: str | None) -> PositionSnapshot | None:
         """The position an order opened: by identifier/ticket, else by our comment."""
-        raw = self.mt5.positions_get(symbol=symbol) or ()
+        raw = self._rows(self.mt5.positions_get(symbol=symbol), "positions_get")
         for p in raw:
             if order_ticket and order_ticket in (p.ticket, getattr(p, "identifier", None)):
                 return self._position(p)
@@ -381,14 +423,16 @@ class MT5Adapter:
     def _result(self, res, request: dict) -> BrokerResult:
         if res is None:
             code, msg = self.mt5.last_error()
-            return BrokerResult(False, code, f"no response: {msg}", raw={"request": request})
+            return BrokerResult(False, code, f"no response: {msg}", raw={"request": request},
+                                ambiguous=True)
         raw = {"request": request, "result": {k: v for k, v in res._asdict().items()
                                               if k != "request"}}
         return BrokerResult(
             accepted=res.retcode in RETCODE_OK, retcode=res.retcode, comment=res.comment,
             order_ticket=res.order or None, deal_ticket=res.deal or None,
             fill_price=_d(res.price) if res.price else None,
-            filled_volume=_d(res.volume) if res.volume else None, raw=raw)
+            filled_volume=_d(res.volume) if res.volume else None, raw=raw,
+            ambiguous=res.retcode not in RETCODE_OK and res.retcode not in RETCODE_REFUSED)
 
     def _deal_request(self, r: OrderRequest) -> dict:
         if r.stop_loss is None or r.stop_loss <= 0:
@@ -425,7 +469,7 @@ class MT5Adapter:
         self._guard()
         if stop_loss is None or stop_loss <= 0:
             raise OrderPlacementDisabled("refusing to remove a stop-loss")
-        pos = self.mt5.positions_get(ticket=position_ticket)
+        pos = self._rows(self.mt5.positions_get(ticket=position_ticket), "positions_get")
         if not pos:
             return BrokerResult(False, -1, "position not found")
         req = {"action": TRADE_ACTION_SLTP, "position": position_ticket,
@@ -437,11 +481,13 @@ class MT5Adapter:
                        max_slippage_points: int = 100, magic_number: int = 0,
                        comment: str = "close") -> BrokerResult:
         self._guard()
-        pos = self.mt5.positions_get(ticket=position_ticket)
+        pos = self._rows(self.mt5.positions_get(ticket=position_ticket), "positions_get")
         if not pos:
             return BrokerResult(False, -1, "position not found")
         p = pos[0]
         tick = self.mt5.symbol_info_tick(p.symbol)
+        if tick is None:
+            raise BrokerError(f"no price to close {p.symbol!r}: {self.mt5.last_error()}")
         buy_pos = p.type == self.mt5.ORDER_TYPE_BUY
         req = {"action": TRADE_ACTION_DEAL, "symbol": p.symbol, "position": position_ticket,
                "volume": float(volume if volume is not None else p.volume),

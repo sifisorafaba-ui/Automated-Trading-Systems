@@ -63,3 +63,8 @@ class Strategy(Protocol):
 
     def evaluate(self, view: MultiTimeframeView, ctx: SymbolContext, now: datetime,
                  parameters: dict | None = None) -> SignalCandidate | NoTrade: ...
+
+
+def opportunity_key(symbol: str, direction: str, setup_type: str, setup_time) -> str:
+    """One identity for a setup whichever strategy trades it."""
+    return f"{symbol}:{direction}:{setup_type}:{setup_time:%Y%m%dT%H%M}"

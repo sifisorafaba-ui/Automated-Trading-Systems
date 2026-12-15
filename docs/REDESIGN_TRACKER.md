@@ -21,7 +21,7 @@ Approved direction (plan section 1):
 | 2 — Incremental analysis | **COMPLETE** (15 Dec 2026), live | 314 tests pass. 3,600 real M5 steps replayed across six symbols: cached and full evaluation identical at every step. Evaluation about 300 ms → 107 ms in that replay. See session record 4. |
 | 3 — Strict strategy integration | **COMPLETE** (15 Dec 2026), live, merged to `main` | Strict strategy evaluated on each completed M5 bar; rules unchanged. 338 tests pass. Old and new workers compared on 4,167 decisions: 169 of 169 signals identical, 9 decisions differ and all 9 are refusals at the daily break. See session record 5. |
 | 4 — Early-entry strategy | **COMPLETE** (15 Dec 2026); strategy **failed**, stays off | All plan tasks done. Six variants tested with costs on M1 bars; the chosen one failed its pass mark. Not connected to the worker. 371 tests pass. See session record 8. Branch `redesign/phase-4-early-entry`, not merged. |
-| 5 — Arbitration/risk/execution | NOT STARTED | |
+| 5 — Arbitration/risk/execution | BUILT, awaiting live acceptance | Branch `redesign/phase-5-execution-safety`. 422 tests + 14 PostgreSQL concurrency tests pass. Migration 0008 rehearsed on a copy of the live database. Not installed. See session record 9. |
 | 6 — Dashboard/metrics | NOT STARTED | |
 | 7 — Demo validation/release | NOT STARTED | |
 
@@ -29,16 +29,16 @@ Approved direction (plan section 1):
 
 | Field | Value |
 |---|---|
-| Current phase | Phase 4 — Early-entry strategy |
-| Current task | Early-entry test finished: failed its pass mark. Execution stays off. |
+| Current phase | Phase 5 — Arbitration, risk concurrency and execution reconciliation |
+| Current task | Install on the live workers and check on the real terminals. |
 | Last completed task | Phase 4 (session record 8). |
 | Last test run | 15 Dec 2026, full suite and `ruff check app tests` |
-| Test result | 371 passed, 0 failed (218 s); ruff clean |
+| Test result | 422 passed, 14 skipped (PostgreSQL, run separately: 14 passed); ruff clean |
 | Current branch / commit | `main` contains Phases 0–3 and the truncated-bar fix and is what the live workers run. Phase 4 is built on `redesign/phase-4-early-entry` in the worktree `C:\dev\ats-phase2`. |
 | Files changed in latest session | `docs/` only; scripts in `data/research/scripts/` (git-ignored) |
-| Known blockers | None. |
-| Next exact action | Operator decides what follows the failed early-entry test: go on to Phase 5, or research a different strategy first. |
-| Last updated | 15 December 2026 (session record 8) |
+| Known blockers | Operator must stop the workers for the switch. |
+| Next exact action | With the workers stopped: back up, migrate to 0008, switch the main folder to this branch, run the read-only terminal checks of session record 9, restart, watch. |
+| Last updated | 15 December 2026 (session record 9) |
 
 ## Phase 0 evidence
 
@@ -403,3 +403,26 @@ With the real minimum volumes and balances:
 - Second check, Exness gold Oct 2022–Nov 2023: -0.505R over 27 trades.
 - Entering earlier did not improve the setups both strategies traded: -0.151R per trade (-0.41 to +0.10), 84 pairs.
 - The strict figure here is higher than in the three-year retest because this comparison applies no account limits (loss lockout, correlated risk). On the 2025 trades both simulators took, they agree: +0.133R and +0.139R. It does not change the retest's conclusion.
+
+### Session record 9 — Phase 5 built (15 December 2026)
+
+Faults found by review in the code that is live today. None has caused harm: no strategy trade has ever been placed.
+
+| # | Fault | Now |
+|---|---|---|
+| 1 | A crash while sending left the trade PENDING, which nothing watched; a filled order could stay open with its stop unchecked | SUBMITTED is saved before sending; the monitor covers both states |
+| 2 | Risk of an unclear order was released after 5 min by the other broker's worker if its own was offline | The reservation is linked to the trade at once |
+| 3 | The risk lock was held during terminal calls, so one frozen terminal could block the other broker's worker, trade protection included | Terminal calls come first; the wait is limited |
+| 4 | A failed or briefly empty position list was read as "closed": the trade was written off and its stop no longer checked | A closing deal is required |
+| 5 | "No answer" with no error code, and unknown codes, counted as a refusal | Only known refusal codes do |
+| 6 | Trade times were broker time labelled UTC (RCG 2–3 h off), which moves the daily loss lockout | Converted |
+| 7 | One failing trade, or one failed close during close-all, stopped the rest | Each is handled separately |
+| 8 | Accounts with unknown or old balances were left out of, or trusted in, the combined limits | New trades are blocked |
+
+Plan checklist: arbitration and deduplication; simultaneous reservations (10 rounds of 12 racing orders, 0 breaches; with the lock removed the same race does break the limits); currency and combined risk; bounded reconciliation; stop protection and recovery. All covered by `tests/test_execution_safety.py`, `test_portfolio_risk.py`, `test_postgres_concurrency.py`, `test_watchdog.py`.
+
+Strict strategy rules are unchanged. With one strategy running, arbitration changes nothing.
+
+**Not yet checked on the real terminals** (the workers must be stopped for it): that order history and deals carry the fields `order_trace` reads; what an empty position query returns; RCG gold sizing while its stored tick value is 0; currency conversion against an independent calculation. No currency conversion was added: both accounts are in ZAR.
+
+Consequence for the operator: if one broker's worker stops, the other stops opening trades after 5 minutes (plan 6.1: a stale account snapshot must block).

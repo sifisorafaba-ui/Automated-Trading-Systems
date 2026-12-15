@@ -66,6 +66,7 @@ class SignalStatus(StrEnum):
     REJECTED = "rejected"          # blocked by strategy, risk or news rule
     EXPIRED = "expired"
     EXECUTED = "executed"
+    SUPERSEDED = "superseded"      # another signal already used the same setup
 
 
 class TradeStatus(StrEnum):
@@ -79,6 +80,7 @@ class TradeStatus(StrEnum):
 
 
 class TradeEventType(StrEnum):
+    ORDER_SENDING = "order_sending"      # saved before the broker is contacted
     ORDER_SUBMITTED = "order_submitted"
     ORDER_REJECTED = "order_rejected"
     FILLED = "filled"
