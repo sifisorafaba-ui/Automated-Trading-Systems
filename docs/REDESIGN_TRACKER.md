@@ -279,3 +279,15 @@ bar is also late. Fixing it could only refuse trades, but it changes strict beha
 needs operator approval (plan 4.1).
 
 Limit of this evidence: the close→decision time here is simulated. It must be measured live.
+
+### Fix — bars cut off after a terminal restart (15 December 2026)
+
+Found by comparing downloaded history with the live database. A terminal that has just opened
+first shows its saved copy of the newest bars, cut off where it stopped. The worker stored those
+as completed and never corrected them. This predates the redesign. In the live database it left
+9 wrong bars on RCG NAS100 and Exness US30m/USTECm (among them RCG NAS100 D1 of 14 Dec: close
+26,165 instead of 26,074) and 60 missing bars on USTECm.
+
+1. Every catch-up compares the overlapping bars with the terminal, replaces differing ones (delete and insert, so cached analysis is invalidated) and adds missing ones. The first catch-up after connecting checks the newest 600 per timeframe. Each correction is audited (`bars_corrected`).
+2. For `WORKER_SETTLE_S` (120 s) after connecting, bars are re-checked every slow cycle and nothing is analysed or decided. Heartbeat and trade protection run as usual.
+3. Rehearsed on a copy of the live data: all wrong and missing bars in the window were repaired.

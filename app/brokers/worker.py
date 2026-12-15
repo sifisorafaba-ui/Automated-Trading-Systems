@@ -31,7 +31,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.analysis.cache import AnalysisCache
@@ -76,6 +76,11 @@ log = logging.getLogger(__name__)
 INITIAL_BARS = {Timeframe.D1: 1000, Timeframe.H4: 2000, Timeframe.H1: 3000,
                 Timeframe.M15: 5000, Timeframe.M5: 10000}
 SYMBOL_REFRESH = timedelta(hours=1)
+# A terminal that has just opened or reconnected first shows its saved copy of the newest bars,
+# cut off where it stopped. Stored bars are compared with the terminal's again: this many per
+# timeframe on the first catch-up after connecting, the newest few on every later one, and a
+# catch-up runs on every slow cycle for WORKER_SETTLE_S, with no decisions until it is over.
+RECHECK_BARS = 600
 # How long a decision waits for the other timeframes closing with an M5 bar. Same as the
 # strategy's freshness grace: after it, a missing bar makes the strategy answer stale_data.
 BARS_WAIT = timedelta(minutes=2)
@@ -120,6 +125,8 @@ class BrokerWorker:
         self.analysis = AnalysisCache(ANALYSIS_BARS) if settings.analysis_cache else None
         self.failures = 0
         self._last_slow: datetime | None = None
+        self._connected_at: datetime | None = None
+        self._deep_check = True                          # first catch-up after connecting
         self._last_metrics_log: datetime | None = None
         self._poll_error_logged = False
         self.market = MarketMonitor(adapter, _insert_bars, INITIAL_BARS,
@@ -182,7 +189,8 @@ class BrokerWorker:
             if (self._last_history_sync is None or now - self._last_history_sync
                     >= timedelta(seconds=self.settings.worker_history_refresh_s)):
                 self._sync_history(db)
-                self._last_history_sync = now
+                # While settling it stays due, so the first cycle afterwards runs it in full.
+                self._last_history_sync = None if self._settling() else now
             db.commit()
             self.market.configure([(m.id, m.symbol) for m in db.scalars(select(BrokerSymbol)
                                    .where(BrokerSymbol.account_id == self.account_id,
@@ -215,10 +223,16 @@ class BrokerWorker:
         except Exception:
             self._log_poll_error()
 
+    def _settling(self) -> bool:
+        return (self._connected_at is not None and self.now() - self._connected_at
+                < timedelta(seconds=self.settings.worker_settle_s))
+
     def _decide_on_close(self) -> None:
         """Run the strategy for symbols whose newest M5 bar has not been evaluated. An
         evaluation that raised is left to the 300 s cycle, so a bug can't repeat every second.
         Errors are contained: the next cycle still starts with trade protection."""
+        if self._settling():
+            return
         due = [i for i, t in self.market.last_m5().items()
                if t not in (self._last_eval.get(i), self._failed_eval.get(i))]
         if not due:
@@ -314,6 +328,8 @@ class BrokerWorker:
                     f"connects to demo accounts only (ALLOW_LIVE_ACCOUNT_CONNECTION=false).")
         self.connected = True
         self.blocked = False
+        self._connected_at, self._deep_check = self.now(), True
+        self._last_history_sync = None
         self._set_status(ConnectionStatus.CONNECTED, None)
 
     def _upsert_account(self, db: Session, broker: Broker, snap: AccountSnapshot):
@@ -484,9 +500,12 @@ class BrokerWorker:
                 else:
                     last = last if last.tzinfo else last.replace(tzinfo=UTC)
                     behind = (now - last).total_seconds() / TF_SECONDS[tf]
-                    count = min(INITIAL_BARS[tf], max(10, math.ceil(behind) + 3))
+                    count = min(INITIAL_BARS[tf], max(RECHECK_BARS if self._deep_check else 10,
+                                                      math.ceil(behind) + 3))
                 bars = self.adapter.bars(m.symbol, tf, count, account.server_utc_offset_min,
                                          rule)
+                if last is not None:
+                    self._correct_bars(db, account, m, tf, bars, last, rule, now)
                 inserted, rejected = _insert_bars(db, m.id, tf, bars, last,
                                                   account.server_utc_offset_min, rule, now)
                 stored[f"{m.symbol} {tf.value}"] = inserted
@@ -496,9 +515,51 @@ class BrokerWorker:
                           f"{rejected[0]}", Severity.WARNING, account_id=account.id,
                           examples=rejected[:5])
         db.flush()
+        self._deep_check = False
+        if self._settling():
+            return stored
         self._run_analysis(db, account, tradable)
         self._run_strategy(db, account, tradable)
         return stored
+
+    def _correct_bars(self, db: Session, account: TradingAccount, m: BrokerSymbol,
+                      tf: Timeframe, bars, last: datetime, rule: str, now: datetime) -> None:
+        """Replace stored bars whose prices differ from the terminal's, and add bars missing
+        between them. Replaced as delete + insert, so the new row id invalidates any cached
+        analysis (app/analysis/cache.py)."""
+        old = {b.open_time: b for b in bars if b.open_time <= last}
+        if not old:
+            return
+        have = {(t if t.tzinfo else t.replace(tzinfo=UTC)): (i, *(Decimal(str(v)) for v in ohlc))
+                for i, t, *ohlc in db.execute(
+                    select(Candle.id, Candle.open_time, Candle.open, Candle.high, Candle.low,
+                           Candle.close).where(
+                        Candle.broker_symbol_id == m.id, Candle.timeframe == tf,
+                        Candle.open_time >= min(old)))}
+        offset = account.server_utc_offset_min
+        wrong, missing = [], []
+        for t, b in old.items():
+            if bar_problem(t, float(b.open), float(b.high), float(b.low), float(b.close), tf,
+                           offset_at(offset, rule, t), now):
+                continue                             # never replace a good bar with a bad one
+            if t not in have:
+                missing.append(b)
+            elif any(abs(x - y) > Decimal("0.000001") for x, y in
+                     zip(have[t][1:], (b.open, b.high, b.low, b.close), strict=True)):
+                wrong.append(b)
+        if not wrong and not missing:
+            return
+        if wrong:
+            db.execute(delete(Candle).where(Candle.id.in_([have[b.open_time][0] for b in wrong])))
+        _insert_bars(db, m.id, tf, wrong + missing, None, offset, rule, now)
+        b = (wrong or missing)[0]
+        was = (f", e.g. {b.open_time.isoformat()} close {have[b.open_time][4].normalize():f} -> "
+               f"{b.close}") if wrong else f", e.g. {b.open_time.isoformat()}"
+        audit(db, AuditCategory.BROKER, self._source, "bars_corrected",
+              f"{m.symbol} {tf.value}: {len(wrong)} corrected, {len(missing)} added{was}",
+              Severity.WARNING, account_id=account.id,
+              corrected=[x.open_time.isoformat() for x in wrong[:20]],
+              added=[x.open_time.isoformat() for x in missing[:20]])
 
     def _protect(self, db: Session) -> None:
         """Trade monitor: reconcile, verify stops, manage, record closes. Runs every cycle
