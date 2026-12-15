@@ -36,7 +36,7 @@ Approved direction (plan section 1):
 | Test result | 338 passed, 0 failed (312 s); ruff clean |
 | Current branch / commit | Phases 2–3 are built in the worktree `C:\dev\ats-phase2`. The live workers run Phase 1 from `C:\dev\Automated-Trading-System`. |
 | Files changed in latest session | see session record 2 |
-| Known blockers | Operator approval is needed to switch the live workers from Phase 1 to Phase 3. Phase 4 does not depend on it. |
+| Known blockers | (1) The M1/tick history check and download need the workers stopped (see the incident in session record 6). (2) Operator approval is needed to switch the live workers from Phase 1 to Phase 3. |
 | Next exact action | Download M1 history for the backtest period; write down the trigger, expiry and invalidation rules before testing any of them. |
 | Last updated | 15 December 2026 (session 3) |
 
@@ -279,3 +279,19 @@ bar is also late. Fixing it could only refuse trades, but it changes strict beha
 needs operator approval (plan 4.1).
 
 Limit of this evidence: the close→decision time here is simulated. It must be measured live.
+
+### Session record 6 — 15 December 2026
+
+| Field | Record |
+|---|---|
+| Phase / task | Phase 4 — check available M1/tick history |
+| Result | Stopped before any result. No data downloaded. |
+| Next exact action | With the workers stopped and the terminals open, repeat the history check and download. |
+
+Incident: the history check asked the running Exness terminal for old M1 bars and ticks. The
+terminal blocked, so the live Exness worker had no heartbeat and no trade protection from
+09:44:58 to about 09:50:50 UTC. No trades were open. The "silent" alert fired. The worker
+recovered once the check was stopped and stored the bars it had missed. RCG was not affected.
+
+Rule from now on: no history or tick requests to a terminal while its worker is running.
+Consider for Phase 5: the worker has no time limit on a blocked terminal call.
