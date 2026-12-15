@@ -36,8 +36,8 @@ Approved direction (plan section 1):
 | Test result | 338 passed, 0 failed (312 s); ruff clean |
 | Current branch / commit | Phases 2–3 are built in the worktree `C:\dev\ats-phase2`. The live workers run Phase 1 from `C:\dev\Automated-Trading-System`. |
 | Files changed in latest session | see session record 2 |
-| Known blockers | (1) The M1/tick history check and download need the workers stopped (see the incident in session record 6). (2) Operator approval is needed to switch the live workers from Phase 1 to Phase 3. |
-| Next exact action | Download M1 history for the backtest period; write down the trigger, expiry and invalidation rules before testing any of them. |
+| Known blockers | Operator approval is needed to switch the live workers from Phase 1 to Phase 3. |
+| Next exact action | Write down the trigger, expiry and invalidation rules before testing any of them, then build the intrabar backtest on the downloaded M1 bars. |
 | Last updated | 15 December 2026 (session 3) |
 
 ## Phase 0 evidence
@@ -295,3 +295,19 @@ recovered once the check was stopped and stored the bars it had missed. RCG was 
 
 Rule from now on: no history or tick requests to a terminal while its worker is running.
 Consider for Phase 5: the worker has no time limit on a blocked terminal call.
+
+### Session record 7 — 15 December 2026
+
+| Field | Record |
+|---|---|
+| Phase / task | Phase 4 — intrabar history |
+| Result | All timeframes downloaded with the workers stopped, after the operator set "Max bars in chart" to Unlimited. Saved as raw server-time arrays in `data/research/bars/` (git-ignored, 640 MB with the first partial download). |
+| Next exact action | See the checkpoint. |
+
+| Symbols | M1 from | M1 bars | Gaps over 5 days |
+|---|---|---|---|
+| RCG XAUUSD, US30, NAS100 | 4 Sep 2023 | about 1.15 million each | none |
+| Exness XAUUSDm | 16 Sep 2022 (request limit reached; may go back further) | 1.5 million | none |
+| Exness US30m, USTECm | 26 Jun 2023 | about 0.88 million each | 30 Jun 2023–31 Mar 2024 and 17 Jul–11 Oct 2026 |
+
+Tick history is slow and failed for May 2026 on Exness, so backtests use M1 bars.
