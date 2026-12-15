@@ -21,22 +21,22 @@ Approved direction (plan section 1):
 | 2 — Incremental analysis | **COMPLETE** (15 Dec 2026), live | 314 tests pass. 3,600 real M5 steps replayed across six symbols: cached and full evaluation identical at every step. Evaluation about 300 ms → 107 ms in that replay. See session record 4. |
 | 3 — Strict strategy integration | **COMPLETE** (15 Dec 2026), live, merged to `main` | Strict strategy evaluated on each completed M5 bar; rules unchanged. 338 tests pass. Old and new workers compared on 4,167 decisions: 169 of 169 signals identical, 9 decisions differ and all 9 are refusals at the daily break. See session record 5. |
 | 4 — Early-entry strategy | **COMPLETE** (15 Dec 2026); strategy **failed**, stays off | All plan tasks done. Six variants tested with costs on M1 bars; the chosen one failed its pass mark. Not connected to the worker. 371 tests pass. See session record 8. Branch `redesign/phase-4-early-entry`, not merged. |
-| 5 — Arbitration/risk/execution | BUILT, awaiting live acceptance | Branch `redesign/phase-5-execution-safety`. 422 tests + 14 PostgreSQL concurrency tests pass. Migration 0008 rehearsed on a copy of the live database. Not installed. See session record 9. |
-| 6 — Dashboard/metrics | NOT STARTED | |
+| 5 — Arbitration/risk/execution | **COMPLETE** (15 Dec 2026), live | Branch `redesign/phase-5-execution-safety`, commit `850aab0`, not merged. 422 tests + 14 PostgreSQL concurrency tests pass. Migration 0008 installed. Live acceptance 17:13–17:44 UTC. No real order has gone through the new code yet. See session record 9. |
+| 6 — Dashboard/metrics | IN PROGRESS | Branch `redesign/phase-6-dashboard`. |
 | 7 — Demo validation/release | NOT STARTED | |
 
 ## Current checkpoint
 
 | Field | Value |
 |---|---|
-| Current phase | Phase 5 — Arbitration, risk concurrency and execution reconciliation |
-| Current task | Install on the live workers and check on the real terminals. |
-| Last completed task | Phase 4 (session record 8). |
+| Current phase | Phase 6 — Dashboard, metrics and operational controls |
+| Current task | Build on the branch, away from the live workers. |
+| Last completed task | Phase 5 (session record 9). |
 | Last test run | 15 Dec 2026, full suite and `ruff check app tests` |
 | Test result | 422 passed, 14 skipped (PostgreSQL, run separately: 14 passed); ruff clean |
 | Current branch / commit | `main` contains Phases 0–3 and the truncated-bar fix and is what the live workers run. Phase 4 is built on `redesign/phase-4-early-entry` in the worktree `C:\dev\ats-phase2`. |
 | Files changed in latest session | `docs/` only; scripts in `data/research/scripts/` (git-ignored) |
-| Known blockers | Operator must stop the workers for the switch. |
+| Known blockers | None. |
 | Next exact action | With the workers stopped: back up, migrate to 0008, switch the main folder to this branch, run the read-only terminal checks of session record 9, restart, watch. |
 | Last updated | 15 December 2026 (session record 9) |
 
@@ -423,6 +423,19 @@ Plan checklist: arbitration and deduplication; simultaneous reservations (10 rou
 
 Strict strategy rules are unchanged. With one strategy running, arbitration changes nothing.
 
-**Not yet checked on the real terminals** (the workers must be stopped for it): that order history and deals carry the fields `order_trace` reads; what an empty position query returns; RCG gold sizing while its stored tick value is 0; currency conversion against an independent calculation. No currency conversion was added: both accounts are in ZAR.
+**Checked on the real terminals, workers stopped, sending disabled:** `order_trace` finds the past smoke-test orders on both brokers by ticket, by comment and from order history alone; an unknown ticket returns an empty result, not an error; a loss of 10.0 per lot converts at about 17.6 ZAR per USD on every symbol, matching the live USD/ZAR quote; RCG gold sizes correctly (its tick value is now reported). No currency conversion was added: both accounts are in ZAR.
 
 Consequence for the operator: if one broker's worker stops, the other stops opening trades after 5 minutes (plan 6.1: a stale account snapshot must block).
+
+**Live acceptance, 15 December 2026, 17:13–17:44 UTC**, both demo accounts. A first attempt at 15:35 ended after 8 minutes when the operator closed the programs.
+
+| Check | Result |
+|---|---|
+| M5 close→stored | 36 bars: median 1.22 s, max 3.07 s; none missing or duplicated |
+| M5 close→decision | median 2.2 s (Exness), 2.4 s (RCG) |
+| Heartbeat (and trade protection) | median 15.6 s, max 16.8 s |
+| Liveness | longest quiet spell 1.5 s; no false restart |
+| Errors, warnings, critical events | none |
+| Setup identity | stored on new signals |
+
+Limits: one quiet evening half-hour with no confirmed signal, so no order, arbitration or reconciliation ran live. Hourly closes, the US open and a frozen terminal were not covered live.
