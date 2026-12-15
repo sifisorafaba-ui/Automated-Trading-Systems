@@ -30,14 +30,14 @@ Approved direction (plan section 1):
 | Field | Value |
 |---|---|
 | Current phase | Phase 4 — Early-entry strategy |
-| Current task | Establish what M1/tick history each broker provides, then define triggers. |
+| Current task | Test the six early-entry variants as fixed in `docs/EARLY_ENTRY_PLAN.md`. |
 | Last completed task | Phase 3 (session record 5). |
 | Last test run | 15 Dec 2026, full suite and `ruff check app tests` |
 | Test result | 338 passed, 0 failed (312 s); ruff clean |
 | Current branch / commit | Phases 2–3 are built in the worktree `C:\dev\ats-phase2`. The live workers run Phase 1 from `C:\dev\Automated-Trading-System`. |
 | Files changed in latest session | see session record 2 |
 | Known blockers | Operator approval is needed to switch the live workers from Phase 1 to Phase 3. |
-| Next exact action | Write down the trigger, expiry and invalidation rules before testing any of them, then build the intrabar backtest on the downloaded M1 bars. |
+| Next exact action | When the opportunity files in `data/research/ctx/` are complete, choose one variant on the development period, then test it once on the held-out period. |
 | Last updated | 15 December 2026 (session 3) |
 
 ## Phase 0 evidence
@@ -324,3 +324,35 @@ Purpose: an honest baseline for Phase 4. Written before any result was seen.
 - RCG is the main account for US30 and NAS100. Exness is missing Jul 2023–Mar 2024 and Jul–Oct 2026 for them. The brokers quote the same markets, so agreement between them is a consistency check, not twice the evidence.
 - Position-size limits: results are shown with the real minimum volumes and, separately, without them, because RCG's 0.1-lot index minimum blocks many trades.
 - No variant is added or changed after seeing the results.
+
+### Retest of the strict strategy — results (15 December 2026)
+
+**By the rules above, no version shows evidence of an edge.** Every unseen-period interval includes 0 on both brokers. This does not prove there is no edge: the intervals are wide.
+
+Each cell: mean R per trade (95% interval), number of trades. Unseen is RCG Dec 2023–Dec 2025, Exness gold Jun 2021–Dec 2025, Exness indices mid-2024–Dec 2025.
+
+Without broker minimum volumes:
+
+| Version | RCG unseen | Exness unseen | RCG last year | Exness last year |
+|---|---|---|---|---|
+| `baseline` | -0.056 (-0.27 to +0.17), 211 | +0.025 (-0.19 to +0.25), 229 | +0.245 (-0.17 to +0.69), 68 | -0.157 (-0.49 to +0.20), 81 |
+| `wider_stops` | +0.143 (-0.11 to +0.39), 183 | +0.055 (-0.18 to +0.30), 193 | +0.260 (-0.20 to +0.71), 61 | +0.041 (-0.36 to +0.47), 67 |
+| `zone_rejection_only` | +0.066 (-0.18 to +0.32), 187 | +0.003 (-0.23 to +0.23), 202 | +0.544 (+0.06 to +1.05), 58 | +0.006 (-0.40 to +0.44), 62 |
+| `bos_retest_only` | +0.163 (-0.12 to +0.45), 146 | +0.102 (-0.16 to +0.37), 160 | +0.126 (-0.31 to +0.57), 60 | +0.020 (-0.37 to +0.44), 66 |
+
+With the real minimum volumes and balances:
+
+| Version | RCG unseen | Exness unseen | RCG last year | Exness last year |
+|---|---|---|---|---|
+| `baseline` | -0.093 (-0.31 to +0.12), 204 | +0.034 (-0.18 to +0.26), 231 | +0.340 (-0.11 to +0.79), 59 | -0.111 (-0.44 to +0.25), 81 |
+| `wider_stops` | +0.130 (-0.12 to +0.39), 171 | +0.068 (-0.17 to +0.31), 194 | +0.543 (+0.04 to +1.11), 47 | +0.097 (-0.31 to +0.54), 67 |
+| `zone_rejection_only` | +0.034 (-0.21 to +0.29), 176 | +0.005 (-0.21 to +0.24), 205 | +0.638 (+0.09 to +1.18), 49 | +0.020 (-0.40 to +0.44), 65 |
+| `bos_retest_only` | +0.108 (-0.17 to +0.39), 137 | +0.110 (-0.15 to +0.39), 159 | +0.081 (-0.41 to +0.58), 45 | -0.025 (-0.42 to +0.39), 65 |
+
+- The live rules (`baseline`) averaged about zero: slightly negative on RCG, slightly positive on Exness. Largest fall in simulated equity in the unseen period: 35% RCG, 26% Exness without minimum volumes. The simulator does not apply the 10% maximum-drawdown stop, which live trading would have hit.
+- On RCG, `zone_rejection_only` (and `wider_stops` with real minimum volumes) has an interval above 0 in the last year only. That is the year they were picked from; it did not repeat in the unseen period or on Exness.
+- US30 was negative for the live rules in both periods on both brokers. This is an observation, not a tested rule; dropping US30 because of it would need new unseen data.
+- Check: the RCG last-year figures reproduce the Phase 9 report exactly for all four versions. The Exness ones differ because Phase 9 had no Exness index history before October 2026; every trade that appears in both runs is identical.
+- Data fault found: Exness recorded a spread of 0 for gold until late November 2022, so those trades cost too little. Re-run with 0.20 (the 2023 median) on those bars, the unseen Exness baseline goes from +0.025 to -0.006 and no conclusion changes. This check was added after seeing the results.
+- Not modelled: news blackouts, quote age, historical swap and exchange rates.
+- Scripts and raw results are in `data/research/` (git-ignored).
