@@ -20,9 +20,9 @@ Approved direction (plan section 1):
 | 1 — Market monitoring | **COMPLETE** (15 Dec 2026) | Commit `49ba9c1`. 303 tests pass. Live run on both demo terminals, 07:40–08:12 UTC: M5 close→stored median 1.27 s (was about 280 s), no duplicate, rejected or missing bars. See session record 3, including a 5-minute RCG server outage during the run. |
 | 2 — Incremental analysis | **COMPLETE** (15 Dec 2026), live | 314 tests pass. 3,600 real M5 steps replayed across six symbols: cached and full evaluation identical at every step. Evaluation about 300 ms → 107 ms in that replay. See session record 4. |
 | 3 — Strict strategy integration | **COMPLETE** (15 Dec 2026), live, merged to `main` | Strict strategy evaluated on each completed M5 bar; rules unchanged. 338 tests pass. Old and new workers compared on 4,167 decisions: 169 of 169 signals identical, 9 decisions differ and all 9 are refusals at the daily break. See session record 5. |
-| 4 — Early-entry strategy | **COMPLETE** (15 Dec 2026); strategy **failed**, stays off | All plan tasks done. Six variants tested with costs on M1 bars; the chosen one failed its pass mark. Not connected to the worker. 371 tests pass. See session record 8. Branch `redesign/phase-4-early-entry`, not merged. |
-| 5 — Arbitration/risk/execution | **COMPLETE** (15 Dec 2026), live | Branch `redesign/phase-5-execution-safety`, commit `850aab0`, not merged. 422 tests + 14 PostgreSQL concurrency tests pass. Migration 0008 installed. Live acceptance 17:13–17:44 UTC. No real order has gone through the new code yet. See session record 9. |
-| 6 — Dashboard/metrics | **COMPLETE** (15 Dec 2026), live | Branch `redesign/phase-6-dashboard`, commit `a6935d8`, not merged. 449 tests + 14 PostgreSQL tests pass. Migration 0009 installed. Live acceptance 18:22–18:43 UTC. See session record 10. |
+| 4 — Early-entry strategy | **COMPLETE** (15 Dec 2026); strategy **failed**, stays off | All plan tasks done. Six variants tested with costs on M1 bars; the chosen one failed its pass mark. Not connected to the worker. 371 tests pass. See session record 8. Branch `redesign/phase-4-early-entry`, merged to `main`. |
+| 5 — Arbitration/risk/execution | **COMPLETE** (15 Dec 2026), live | Branch `redesign/phase-5-execution-safety`, commit `850aab0`, merged to `main`. 422 tests + 14 PostgreSQL concurrency tests pass. Migration 0008 installed. Live acceptance 17:13–17:44 UTC. No real order has gone through the new code yet. See session record 9. |
+| 6 — Dashboard/metrics | **COMPLETE** (15 Dec 2026), live | Branch `redesign/phase-6-dashboard`, commit `a6935d8`, merged to `main`. 449 tests + 14 PostgreSQL tests pass. Migration 0009 installed. Live acceptance 18:22–18:43 UTC. See session record 10. |
 | 7 — Demo validation/release | NOT STARTED | |
 
 ## Current checkpoint
@@ -34,7 +34,7 @@ Approved direction (plan section 1):
 | Last completed task | Phase 6 (session record 10). |
 | Last test run | 15 Dec 2026, full suite and `ruff check app tests` |
 | Test result | 449 passed, 14 skipped (PostgreSQL, run separately: 14 passed); ruff clean |
-| Current branch / commit | `main` contains Phases 0–3 and the truncated-bar fix and is what the live workers run. Phase 4 is built on `redesign/phase-4-early-entry` in the worktree `C:\dev\ats-phase2`. |
+| Current branch / commit | `main` contains Phases 0–6. The live workers run `a6935d8` from `C:\dev\Automated-Trading-System`; `main` adds only a display fix for decision speed and notes. |
 | Files changed in latest session | `docs/` only; scripts in `data/research/scripts/` (git-ignored) |
 | Known blockers | Phase 7 needs the bot to run without gaps; on this PC it stops whenever the PC is off. |
 | Next exact action | Operator decides where Phase 7 runs (this PC or a VPS). |
