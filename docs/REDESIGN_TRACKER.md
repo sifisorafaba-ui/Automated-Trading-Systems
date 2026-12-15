@@ -18,8 +18,8 @@ Approved direction (plan section 1):
 |---|---|---|
 | 0 — Baseline | **COMPLETE** (14 Dec 2026) | Repository = ZIP (1,144 files identical). Versions and configuration recorded. DB backup `backups/trading-20261214-194954.dump`. 287 tests passing. Latency measured. README corrected. Branch `redesign/phase-1-market-monitoring`, commit `ed64567`. |
 | 1 — Market monitoring | **COMPLETE** (15 Dec 2026) | Commit `49ba9c1`. 303 tests pass. Live run on both demo terminals, 07:40–08:12 UTC: M5 close→stored median 1.27 s (was about 280 s), no duplicate, rejected or missing bars. See session record 3, including a 5-minute RCG server outage during the run. |
-| 2 — Incremental analysis | **COMPLETE** (15 Dec 2026), not yet on the live workers | 314 tests pass. 3,600 real M5 steps replayed across six symbols: cached and full evaluation identical at every step. Evaluation about 300 ms → 107 ms in that replay. See session record 4. |
-| 3 — Strict strategy integration | **COMPLETE** (15 Dec 2026), not yet on the live workers | Strict strategy evaluated on each completed M5 bar; rules unchanged. 338 tests pass. Old and new workers compared on 4,167 decisions: 169 of 169 signals identical, 9 decisions differ and all 9 are refusals at the daily break. See session record 5. |
+| 2 — Incremental analysis | **COMPLETE** (15 Dec 2026), live | 314 tests pass. 3,600 real M5 steps replayed across six symbols: cached and full evaluation identical at every step. Evaluation about 300 ms → 107 ms in that replay. See session record 4. |
+| 3 — Strict strategy integration | **COMPLETE** (15 Dec 2026), live, merged to `main` | Strict strategy evaluated on each completed M5 bar; rules unchanged. 338 tests pass. Old and new workers compared on 4,167 decisions: 169 of 169 signals identical, 9 decisions differ and all 9 are refusals at the daily break. See session record 5. |
 | 4 — Early-entry strategy | IN PROGRESS | Branch `redesign/phase-4-early-entry`. Starts with M1/tick history. |
 | 5 — Arbitration/risk/execution | NOT STARTED | |
 | 6 — Dashboard/metrics | NOT STARTED | |
@@ -34,9 +34,9 @@ Approved direction (plan section 1):
 | Last completed task | Phase 3 (session record 5). |
 | Last test run | 15 Dec 2026, full suite and `ruff check app tests` |
 | Test result | 338 passed, 0 failed (312 s); ruff clean |
-| Current branch / commit | Phases 2–3 are built in the worktree `C:\dev\ats-phase2`. The live workers run Phase 1 from `C:\dev\Automated-Trading-System`. |
+| Current branch / commit | `main` contains Phases 0–3 and the truncated-bar fix and is what the live workers run. Phase 4 is built on `redesign/phase-4-early-entry` in the worktree `C:\dev\ats-phase2`. |
 | Files changed in latest session | see session record 2 |
-| Known blockers | Operator approval is needed to switch the live workers from Phase 1 to Phase 3. Phase 4 does not depend on it. |
+| Known blockers | None. This PC's clock is not synchronised (see the live acceptance of Phase 3). |
 | Next exact action | Download M1 history for the backtest period; write down the trigger, expiry and invalidation rules before testing any of them. |
 | Last updated | 15 December 2026 (session 3) |
 
@@ -291,3 +291,29 @@ as completed and never corrected them. This predates the redesign. In the live d
 1. Every catch-up compares the overlapping bars with the terminal, replaces differing ones (delete and insert, so cached analysis is invalidated) and adds missing ones. The first catch-up after connecting checks the newest 600 per timeframe. Each correction is audited (`bars_corrected`).
 2. For `WORKER_SETTLE_S` (120 s) after connecting, bars are re-checked every slow cycle and nothing is analysed or decided. Heartbeat and trade protection run as usual.
 3. Rehearsed on a copy of the live data: all wrong and missing bars in the window were repaired.
+
+### Live acceptance of Phase 3 — 15 December 2026
+
+Commit `371b595` (Phase 3 plus the truncated-bar fix), both demo accounts, 10:35–11:08 UTC.
+
+| Check | Result |
+|---|---|
+| M5 close→stored | 36 bars: median 2.58 s, max 4.21 s |
+| M5 close→decision | median 3.6 s (Exness), 3.7 s (RCG) |
+| Evaluations | 7 closes × 3 symbols per broker, once each |
+| 11:00 hourly close | all six H1 bars stored at 11:00:02.5–02.6, decisions after them |
+| Full cycle (heartbeat, then protection) | median 15.5 s, max 15.9 s |
+| Duplicate or missing bars, duplicate signals, errors | none |
+| Full test suite on this commit | 344 passed |
+
+The forward test on the new timing starts at 10:34:49 UTC on 15 Dec 2026, the end of the first
+settling period. No trades had been placed before it.
+
+Clock: Windows reports the PC clock as not synchronised. The age of the newest quote rose from
+about 0.7 s to about 2 s on both brokers between 07:40 and 11:08 UTC, which fits the PC running
+ahead by a further 0.4 s per hour. The delays above therefore include roughly 1–2 s of clock
+error. Synchronise the clock before relying on any check measured in seconds, such as the
+early-entry quote age limit.
+
+Limits: 33 minutes on one morning. No signal passed the target check, so no order was placed
+through the new timing. The US open, the daily rollover and a weekend reopening are not covered.
