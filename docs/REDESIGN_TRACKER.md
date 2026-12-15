@@ -311,3 +311,16 @@ Consider for Phase 5: the worker has no time limit on a blocked terminal call.
 | Exness US30m, USTECm | 26 Jun 2023 | about 0.88 million each | 30 Jun 2023–31 Mar 2024 and 17 Jul–11 Oct 2026 |
 
 Tick history is slow and failed for May 2026 on Exness, so backtests use M1 bars.
+
+### Retest of the strict strategy on three years — rules fixed before the run (15 December 2026)
+
+Purpose: an honest baseline for Phase 4. Written before any result was seen.
+
+- Data: the bars downloaded on 15 Dec 2026. Compared with the live database, prices match on all but a handful of bars.
+- Variants: `baseline` (live rules), `wider_stops`, `zone_rejection_only`, `bos_retest_only`. The last three stood out in the one-year backtests, so that year (7 Dec 2025 onwards) is **not** evidence for them.
+- **Unseen period: everything before 7 Dec 2025.** It decides. The last year is shown separately.
+- Costs: recorded spread per bar, half a spread entry slippage, one spread stop slippage, today's swap rates and USD/ZAR rate. Commission 0, as configured.
+- Measure: mean R per trade with a 95% bootstrap interval. "Evidence of an edge" means the interval is above 0 in the unseen period **and** the mean is positive in the last year **and** RCG and Exness do not contradict each other.
+- RCG is the main account for US30 and NAS100. Exness is missing Jul 2023–Mar 2024 and Jul–Oct 2026 for them. The brokers quote the same markets, so agreement between them is a consistency check, not twice the evidence.
+- Position-size limits: results are shown with the real minimum volumes and, separately, without them, because RCG's 0.1-lot index minimum blocks many trades.
+- No variant is added or changed after seeing the results.
