@@ -73,3 +73,20 @@ request to run it on demo. It is not evidence for live trading.
 ## Data correction made before any early-entry result (15 December 2026)
 
 Exness recorded a spread of 0 for gold until late November 2022, plus a few bars up to 3 February 2023. This overlaps the start of the second check. Bars with a recorded spread of 0 are charged 0.20, the 2023 median. No rule, period or pass mark changes.
+
+## Choice made on the development period (15 December 2026, before opening the held-out period)
+
+**Chosen: `momentum_ema`**, the highest mean R with at least 40 trades. RCG, entries from
+1 Dec 2023 to 31 Dec 2024, one position per instrument:
+
+| Variant | Trades | Mean R | 95% interval |
+|---|---|---|---|
+| `level_break_ema` | 192 | -0.042 | -0.25 to +0.18 |
+| `level_break` | 225 | -0.096 | -0.29 to +0.11 |
+| **`momentum_ema`** | 115 | **+0.113** | -0.18 to +0.43 |
+| `momentum` | 132 | +0.033 | -0.24 to +0.31 |
+| `reclaim_ema` | 221 | -0.218 | -0.40 to -0.03 |
+| `reclaim` | 328 | -0.248 | -0.39 to -0.09 |
+| strict (live rules), same simulator | 133 | -0.072 | -0.34 to +0.21 |
+
+The interval includes 0: this selects a variant and is not evidence that it works.
