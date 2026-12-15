@@ -5,7 +5,8 @@ import react from "@vitejs/plugin-react";
 // calls are proxied to the FastAPI server on 127.0.0.1:8000.
 const api = "http://127.0.0.1:8000";
 const proxied = ["/auth", "/controls", "/accounts", "/market", "/signals", "/strategy",
-  "/risk", "/news", "/trades", "/dashboard/overview", "/dashboard/market", "/system",
+  "/risk", "/news", "/trades", "/dashboard/overview", "/dashboard/market",
+  "/dashboard/diagnostics", "/dashboard/latency", "/strategies", "/system",
   "/audit", "/health"];
 
 export default defineConfig({

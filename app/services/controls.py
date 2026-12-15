@@ -12,7 +12,8 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings
 from app.domain import AccountMode, AuditCategory, Severity
-from app.models import AuditEvent, TradingControl
+from app.models import AuditEvent, StrategyControl, TradingControl
+from app.strategies.registry import STRATEGIES, why_not_tradable
 
 EXECUTION_ENGINE_READY = True   # Phase 6: execution with verified stop-loss exists
 
@@ -116,6 +117,33 @@ def reset_emergency_stop(db: Session, actor: str) -> TradingControl:
            Severity.WARNING)
     db.commit()
     return ctl
+
+
+def set_strategy_trading(db: Session, name: str, enabled: bool, actor: str,
+                         reason: str | None = None) -> StrategyControl:
+    """Allow or stop new trades from one strategy. A strategy that has not passed its test
+    cannot be enabled."""
+    if name not in STRATEGIES:
+        raise ControlError(f"unknown strategy {name!r}")
+    title = STRATEGIES[name].title
+    if enabled and (why := why_not_tradable(name)):
+        _audit(db, "strategy_enable_refused", f"Enabling {name} refused: {why}", actor,
+               Severity.WARNING, strategy=name)
+        db.commit()
+        raise ControlError(f"{title} cannot be switched on: {why}")
+    row = db.get(StrategyControl, name, populate_existing=True)
+    if row is None:
+        row = StrategyControl(name=name, trading_enabled=False)
+        db.add(row)
+    was = row.trading_enabled
+    row.trading_enabled, row.updated_by = enabled, actor
+    row.reason = (reason or "")[:200] or None
+    _audit(db, "strategy_trading_" + ("on" if enabled else "off"),
+           f"{title} ({name}): trading {'on' if enabled else 'off'}"
+           + (f" - {reason}" if reason else ""), actor, Severity.WARNING, strategy=name,
+           was=was, now=enabled, rules_version=STRATEGIES[name].rules_version)
+    db.commit()
+    return row
 
 
 def set_mode(db: Session, settings: Settings, mode: AccountMode, actor: str) -> TradingControl:

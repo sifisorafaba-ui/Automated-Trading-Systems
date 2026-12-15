@@ -23,6 +23,7 @@ Safety checks on connect (status BLOCKED, nothing synced, retried slowly):
 """
 
 import argparse
+import json
 import logging
 import math
 import sys
@@ -64,12 +65,14 @@ from app.models import (
     BrokerSymbol,
     Candle,
     Instrument,
+    LiveStatus,
     TradingAccount,
     TradingControl,
 )
 from app.risk.engine import ALGO_OFF, RiskEngine, release_stale
 from app.services.reporting import audit
 from app.strategies import service as signals
+from app.strategies.interfaces import NoTrade
 
 log = logging.getLogger(__name__)
 
@@ -117,6 +120,9 @@ class BrokerWorker:
         self._offset_warned = False
         self._last_eval: dict[int, datetime] = {}       # broker_symbol_id -> M5 bar evaluated
         self._last_decision: dict[int, str] = {}        # broker_symbol_id -> last outcome
+        self._decisions: dict[int, dict] = {}           # ... and in full, for the dashboard
+        self._started_at = now()
+        self._publish_failed = False
         self._failed_eval: dict[int, datetime] = {}     # M5 bar whose evaluation raised
         self._on_close = settings.market_fast_sync and settings.strategy_on_bar_close
         self._close_error_logged = False
@@ -140,16 +146,18 @@ class BrokerWorker:
         try:
             if not self.connected:
                 self._connect()
-            now = self.now()
+            now, slow = self.now(), False
             if (not self.settings.market_fast_sync or self._last_slow is None
                     or now - self._last_slow
                     >= timedelta(seconds=self.settings.worker_heartbeat_s)):
                 self._slow_cycle()
-                self._last_slow = now
+                self._last_slow, slow = now, True
             if self.settings.market_fast_sync:
                 self._poll_market()
             if self._on_close:
                 self._decide_on_close()
+            if slow:
+                self._publish()
             self.failures = 0
             return ConnectionStatus.CONNECTED
         except WorkerBlocked as exc:
@@ -249,11 +257,50 @@ class BrokerWorker:
                 self._run_strategy(db, account, mappings)
                 db.commit()
             self._close_error_logged = False
+            self._publish()
         except Exception:
             if not self._close_error_logged:
                 log.exception("%s evaluation on bar close failed (300 s cycle still runs)",
                               self.broker_code)
                 self._close_error_logged = True
+
+    def _publish(self) -> None:
+        """Save what this worker sees now, for the dashboard. In its own session, and never
+        allowed to disturb trading or protection."""
+        try:
+            now, rows = self.now(), {}
+            for st in self.market.symbols.values():
+                t = st.tick
+                rows[f"symbol:{st.broker_symbol_id}"] = {
+                    "tick": None if t is None else {"bid": float(t.bid), "ask": float(t.ask),
+                                                    "time": t.time_utc.isoformat()},
+                    "decision": self._decisions.get(st.broker_symbol_id)}
+            rows[f"account:{self.account_id}"] = {
+                "since": self._started_at.isoformat(), "metrics": self.market.metrics.summary(),
+                "settling": self._settling()}
+            with self.Session() as db:
+                for key, data in rows.items():
+                    db.merge(LiveStatus(key=key, updated_at=now, data=data))
+                db.commit()
+            self._publish_failed = False
+        except Exception:
+            if not self._publish_failed:
+                log.exception("%s could not save its live status (dashboard only)",
+                              self.broker_code)
+                self._publish_failed = True
+
+    def _remember(self, bs_id: int, decision, outcome: str, bar: datetime, lag: float) -> None:
+        if isinstance(decision, NoTrade):
+            stage, details = decision.stage, decision.details
+        else:
+            stage, details = "signal", {
+                "direction": decision.direction.value, "setup": {"type": decision.setup_type},
+                "rejection": decision.rejection_reason}
+        keep = ("htf", "direction", "setup", "stale", "m5_close_beyond_ema20", "rejection")
+        self._decisions[bs_id] = json.loads(json.dumps({
+            "outcome": outcome, "stage": stage, "bar": bar.isoformat(),
+            "at": self.now().isoformat(), "after_close_s": round(lag, 1),
+            "details": {k: details[k] for k in keep if k in details}}, default=str))
 
     def _bars_ready(self, db: Session, account: TradingAccount, bs_id: int,
                     last_m5: datetime) -> bool:
@@ -644,6 +691,7 @@ class BrokerWorker:
                 if lag < TF_SECONDS[Timeframe.M5]:      # not a bar from before a restart
                     self.market.metrics.decide_s.append(round(lag, 3))
                 outcome = signals.describe(ev.decision)
+                self._remember(m.id, ev.decision, outcome, last_m5, lag)
                 if self._last_decision.get(m.id) != outcome:
                     self._last_decision[m.id] = outcome
                     audit(db, AuditCategory.SIGNAL, self._source, "decision",

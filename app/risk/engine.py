@@ -3,8 +3,8 @@
 Every signal goes through these gates, in order. All gates are evaluated and recorded; the
 first failing *enforced* gate is the rejection reason.
 
- 1 controls          auto-trading on, no emergency stop, broker and instrument enabled, account
-                     mode matches the controls mode
+ 1 controls          auto-trading on, no emergency stop, strategy, broker and instrument
+                     enabled, account mode matches the controls mode
  2 settings_approved the active risk limits have been approved by the operator
  3 signal_state      signal CONFIRMED, not older than the signal TTL, not already reserved
  3a arbitration      this account has not already traded the same setup, by any strategy
@@ -64,6 +64,7 @@ from app.models import (
     RiskDecision,
     RiskReservation,
     RiskSetting,
+    StrategyControl,
     StrategySetting,
     Trade,
     TradingAccount,
@@ -73,6 +74,7 @@ from app.models import (
 from app.news.service import blackout as news_blackout
 from app.risk.sizing import SizingRejected, size_position
 from app.services.reporting import audit
+from app.strategies.registry import why_not_tradable
 
 SIGNAL_TTL = timedelta(minutes=10)
 ALGO_OFF = ("Algo Trading is switched off in the MT5 terminal (toolbar button, and Tools > "
@@ -133,6 +135,16 @@ def _json(v):
     if isinstance(v, list | tuple):
         return [_json(x) for x in v]
     return v
+
+
+def strategy_off(db: Session, strategy_setting_id: int | None) -> str | None:
+    """Why this strategy may not trade, or None. Read from the database every time."""
+    s = db.get(StrategySetting, strategy_setting_id) if strategy_setting_id else None
+    name = s.name if s else ""
+    if why := why_not_tradable(name):
+        return f"strategy {name or '?'} may not trade: {why}"
+    c = db.get(StrategyControl, name, populate_existing=True)
+    return None if c is not None and c.trading_enabled else f"strategy {name} is switched off"
 
 
 # ---- shared state queries (also used by GET /risk/status) -------------------------------
@@ -286,7 +298,7 @@ class RiskEngine:
             db.execute(text(f"SET LOCAL lock_timeout = {int(self.s.risk_lock_timeout_ms)}"))
             db.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": ADVISORY_LOCK_KEY})
 
-        gates["controls"] = self._controls(db, account, bs, snap)
+        gates["controls"] = self._controls(db, account, bs, snap, signal)
         gates["settings_approved"] = Gate(
             bool(limits and limits.approved),
             None if limits and limits.approved else "risk limits not approved by the operator",
@@ -385,7 +397,7 @@ class RiskEngine:
                     {"age_s": age, "max_s": limit})
 
     @staticmethod
-    def _controls(db, account, bs, snap) -> Gate:
+    def _controls(db, account, bs, snap, signal) -> Gate:
         # Read again from the database: an emergency stop may have been pressed just now.
         ctl = db.get(TradingControl, 1, populate_existing=True)
         problems = []
@@ -393,6 +405,8 @@ class RiskEngine:
             problems.append("automated trading is off")
         if ctl is not None and ctl.emergency_stop_active:
             problems.append("emergency stop active")
+        if why := strategy_off(db, signal.strategy_setting_id):
+            problems.append(why)
         if not account.trading_enabled:
             problems.append("trading disabled for this broker account")
         if not bs.trading_enabled:

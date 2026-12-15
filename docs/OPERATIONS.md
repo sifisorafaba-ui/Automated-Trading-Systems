@@ -58,6 +58,11 @@ Repeats of the same alert are suppressed for 30 minutes.
 
 ## 5. Recovery procedures
 
+**Why is it not trading?** Open the dashboard's **Live status** page. It names anything that stops
+new trades (switches, emergency stop, news, a disconnected worker) and what the strategy is waiting
+for on each market. **Strategies** shows why past signals were refused and has each strategy's
+switch.
+
 | Failure | What happens automatically | What you do |
 |---|---|---|
 | MT5 terminal closed or disconnected | That worker reports disconnected and retries. The other broker continues. Alert after 5 min. | Reopen the terminal, log in and turn Algo Trading on. |

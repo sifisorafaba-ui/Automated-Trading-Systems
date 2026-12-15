@@ -14,6 +14,7 @@ from app.api.risk import router as risk_router
 from app.api.routes import public as public_router
 from app.api.routes import router as controls_router
 from app.api.signals import router as signals_router
+from app.api.strategies import router as strategies_router
 from app.api.validation import router as validation_router
 from app.core.config import get_settings
 from app.core.logging import configure_logging
@@ -33,7 +34,7 @@ app.include_router(public_router)
 app.include_router(auth_router)
 LOGGED_IN = [Depends(current_user)]
 for r in (controls_router, accounts_router, market_router, signals_router, risk_router,
-          news_router, dashboard_router, validation_router):
+          news_router, dashboard_router, validation_router, strategies_router):
     app.include_router(r, dependencies=LOGGED_IN)
 
 # The built React dashboard (dashboard/dist), served from the same address as the API.

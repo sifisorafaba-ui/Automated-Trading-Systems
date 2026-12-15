@@ -16,6 +16,7 @@ from app.execution.monitor import TradeMonitor
 from app.models import (
     AuditEvent,
     RiskReservation,
+    StrategyControl,
     StrategySetting,
     Trade,
     TradingControl,
@@ -307,12 +308,18 @@ def test_trade_times_are_stored_in_utc(db, world, look):
 
 
 # ---- one trade per setup --------------------------------------------------------------------
-def twin(db, w, strategy="early_entry"):
+@pytest.fixture(autouse=True)
+def _other_strategies_may_trade(monkeypatch):
+    """Only strict entry may really trade; these tests need a rival."""
+    monkeypatch.setattr("app.risk.engine.why_not_tradable", lambda name: None)
+
+
+def twin(db, w, strategy="second"):
     """A signal from another strategy for the same setup."""
     row = db.scalar(select(StrategySetting).where(StrategySetting.name == strategy))
     if row is None:
         row = StrategySetting(name=strategy, version=1, parameters={}, trade_management={})
-        db.add(row)
+        db.add_all([row, StrategyControl(name=strategy, trading_enabled=True)])
         db.flush()
     s = signal(db, w)
     s.strategy_setting_id, s.opportunity_key = row.id, SETUP

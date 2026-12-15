@@ -8,7 +8,11 @@ type Any = any;
 
 const STATUS_KIND: Record<string, "ok" | "bad" | "warn" | "info" | ""> = {
   executed: "ok", confirmed: "info", rejected: "bad", expired: "", detected: "warn",
+  superseded: "warn",
 };
+
+const STRATEGY: Record<string, string> = { mtf_price_action: "Strict entry",
+  early_entry: "Early entry" };
 
 function Detail({ id }: { id: number }) {
   const sig = usePoll(() => api.get<Any>(`/signals/${id}`), 60000, [id]);
@@ -20,6 +24,8 @@ function Detail({ id }: { id: number }) {
     <div className="grid g2">
       <Card title="Why this signal">
         <dl className="kv">
+          {s.rejection_reason && <><dt>Recorded reason</dt><dd>{s.rejection_reason}</dd></>}
+          <dt>Setup identity</dt><dd>{s.opportunity ?? "–"}</dd>
           <dt>Higher timeframes</dt><dd>{d.htf?.reason ?? "–"}</dd>
           <dt>Setup</dt><dd>{d.setup?.type} at {time(d.setup?.time, true)}</dd>
           <dt>Setup level</dt><dd>{price(d.setup?.level ?? d.setup?.zone?.low)}</dd>
@@ -67,6 +73,7 @@ export default function Signals() {
           <option value="">All</option><option value="confirmed">Confirmed</option>
           <option value="executed">Executed</option><option value="rejected">Rejected</option>
           <option value="expired">Expired</option>
+          <option value="superseded">Superseded</option>
         </select>
         <span className="muted">Click a signal for its reasoning and risk checks.</span>
       </div>
@@ -75,7 +82,7 @@ export default function Signals() {
           ? <Empty>No signals yet. The strategy needs D1, H4 and H1 to agree, an M15 setup and an
             M5 trigger.</Empty> : (
           <table>
-            <thead><tr><th>Time</th><th>Symbol</th><th>Side</th><th>Setup</th><th>D1/H4/H1</th>
+            <thead><tr><th>Time</th><th>Symbol</th><th>Side</th><th>Strategy</th><th>Setup</th><th>D1/H4/H1</th>
               <th className="num">Entry</th><th className="num">Stop</th>
               <th className="num">Target</th><th className="num">R:R</th><th>Status</th>
               <th>Reason</th></tr></thead>
@@ -83,16 +90,17 @@ export default function Signals() {
               <tr className="click" onClick={() => setOpen(open === s.id ? null : s.id)}>
                 <td>{time(s.trigger_bar_time, true)}</td><td>{s.symbol}</td>
                 <td className={s.direction === "BUY" ? "pos" : "neg"}>{s.direction}</td>
-                <td>{s.setup_type}</td>
+                <td className="muted">{STRATEGY[s.strategy] ?? s.strategy}</td>
+                <td>{s.setup_type.replace("_", " ")}</td>
                 <td><Bias v={s.htf_bias.d1} /> / <Bias v={s.htf_bias.h4} /> / <Bias v={s.htf_bias.h1} /></td>
                 <td className="num">{price(s.entry)}</td><td className="num">{price(s.stop_loss)}</td>
                 <td className="num">{price(s.take_profit)}</td>
                 <td className="num">{s.risk_reward ?? "–"}</td>
                 <td><Badge kind={STATUS_KIND[s.status] ?? ""}>{s.status}</Badge></td>
                 <td className="muted" style={{ whiteSpace: "normal", maxWidth: 320 }}>
-                  {s.rejection_reason ?? ""}</td>
+                  {s.why ?? ""}</td>
               </tr>
-              {open === s.id && <tr><td colSpan={11}><Detail id={s.id} /></td></tr>}
+              {open === s.id && <tr><td colSpan={12}><Detail id={s.id} /></td></tr>}
             </Fragment>))}</tbody>
           </table>)}
       </Card>

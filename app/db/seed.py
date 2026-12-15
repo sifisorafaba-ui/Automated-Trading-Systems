@@ -10,7 +10,14 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings, get_settings
 from app.domain import BrokerCode, CanonicalInstrument
 from app.market_data.servertime import DEFAULT_RULES
-from app.models import Broker, Instrument, RiskSetting, StrategySetting, TradingControl
+from app.models import (
+    Broker,
+    Instrument,
+    RiskSetting,
+    StrategyControl,
+    StrategySetting,
+    TradingControl,
+)
 
 BROKERS = {BrokerCode.RCG: "RCG Markets", BrokerCode.EXNESS: "Exness"}
 INSTRUMENTS = {
@@ -86,6 +93,9 @@ def seed(db: Session, settings: Settings | None = None) -> None:
                 is_active=False,
             )
         )
+    if not db.get(StrategyControl, "mtf_price_action"):
+        # On: the global controls (off by default) decide whether anything trades at all.
+        db.add(StrategyControl(name="mtf_price_action", trading_enabled=True, updated_by="seed"))
 
     db.commit()
 

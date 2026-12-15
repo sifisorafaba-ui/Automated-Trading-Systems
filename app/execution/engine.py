@@ -51,7 +51,7 @@ from app.models import (
     TradingControl,
     TradingSignal,
 )
-from app.risk.engine import RiskEngine, activate, active_limits, release
+from app.risk.engine import RiskEngine, activate, active_limits, release, strategy_off
 from app.services.reporting import audit
 
 
@@ -178,7 +178,8 @@ class ExecutionEngine:
                               f"{self.s.order_max_prepare_s:.0f} s", source, now)
         stop = db.execute(select(TradingControl.emergency_stop_active,
                                  TradingControl.auto_trading_enabled)).first()
-        if stop is None or stop.emergency_stop_active or not stop.auto_trading_enabled:
+        if (stop is None or stop.emergency_stop_active or not stop.auto_trading_enabled
+                or strategy_off(db, signal.strategy_setting_id)):
             return self._fail(db, trade, signal, reservation, TradeStatus.REJECTED,
                               "not sent: trading was stopped while the order was prepared",
                               source, now)

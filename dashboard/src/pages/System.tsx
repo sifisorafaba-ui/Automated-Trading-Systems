@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { api } from "../api";
 import { Badge, Card, Empty } from "../ui";
+import { Speed, Versions } from "./Speed";
 import { ago, time, usePoll } from "../util";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -56,6 +57,8 @@ export default function System() {
           </Card>
         </div>
       </>)}
+      <div className="section"><Speed /></div>
+      <div className="section"><Versions /></div>
       <div className="section">
         <Card title="Audit log" right={<label className="row" style={{ textTransform: "none" }}>
           <input type="checkbox" checked={debug} onChange={(e) => setDebug(e.target.checked)} />

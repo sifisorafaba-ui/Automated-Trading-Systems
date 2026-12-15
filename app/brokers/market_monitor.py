@@ -84,10 +84,10 @@ class MarketMetrics:
             "tick_call_ms_p95": p(self.tick_call_ms, .95),
             "sync_ms_p50": p(self.sync_ms, .5), "sync_ms_p95": p(self.sync_ms, .95),
             "detect_s": {tf: {"n": len(v), "p50": p(v, .5), "p95": p(v, .95),
-                              "max": round(max(v), 3)}
+                              "p99": p(v, .99), "max": round(max(v), 3)}
                          for tf, v in self.detect_s.items() if v},
             "decide_s": {"n": len(self.decide_s), "p50": p(self.decide_s, .5),
-                         "p95": p(self.decide_s, .95)},
+                         "p95": p(self.decide_s, .95), "p99": p(self.decide_s, .99)},
             "bars_stored": self.bars_stored, "fetches": self.fetches, "misses": self.misses,
             "tick_errors": self.tick_errors,
         }

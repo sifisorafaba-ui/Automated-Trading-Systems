@@ -22,7 +22,7 @@ Approved direction (plan section 1):
 | 3 — Strict strategy integration | **COMPLETE** (15 Dec 2026), live, merged to `main` | Strict strategy evaluated on each completed M5 bar; rules unchanged. 338 tests pass. Old and new workers compared on 4,167 decisions: 169 of 169 signals identical, 9 decisions differ and all 9 are refusals at the daily break. See session record 5. |
 | 4 — Early-entry strategy | **COMPLETE** (15 Dec 2026); strategy **failed**, stays off | All plan tasks done. Six variants tested with costs on M1 bars; the chosen one failed its pass mark. Not connected to the worker. 371 tests pass. See session record 8. Branch `redesign/phase-4-early-entry`, not merged. |
 | 5 — Arbitration/risk/execution | **COMPLETE** (15 Dec 2026), live | Branch `redesign/phase-5-execution-safety`, commit `850aab0`, not merged. 422 tests + 14 PostgreSQL concurrency tests pass. Migration 0008 installed. Live acceptance 17:13–17:44 UTC. No real order has gone through the new code yet. See session record 9. |
-| 6 — Dashboard/metrics | IN PROGRESS | Branch `redesign/phase-6-dashboard`. |
+| 6 — Dashboard/metrics | BUILT, awaiting live acceptance | Branch `redesign/phase-6-dashboard`. 449 tests + 14 PostgreSQL tests pass. Migration 0009 rehearsed on a copy of the live database. Not installed. See session record 10. |
 | 7 — Demo validation/release | NOT STARTED | |
 
 ## Current checkpoint
@@ -30,15 +30,15 @@ Approved direction (plan section 1):
 | Field | Value |
 |---|---|
 | Current phase | Phase 6 — Dashboard, metrics and operational controls |
-| Current task | Build on the branch, away from the live workers. |
+| Current task | Install on the live workers and check the pages with live data. |
 | Last completed task | Phase 5 (session record 9). |
 | Last test run | 15 Dec 2026, full suite and `ruff check app tests` |
-| Test result | 422 passed, 14 skipped (PostgreSQL, run separately: 14 passed); ruff clean |
+| Test result | 449 passed, 14 skipped (PostgreSQL, run separately: 14 passed); ruff clean |
 | Current branch / commit | `main` contains Phases 0–3 and the truncated-bar fix and is what the live workers run. Phase 4 is built on `redesign/phase-4-early-entry` in the worktree `C:\dev\ats-phase2`. |
 | Files changed in latest session | `docs/` only; scripts in `data/research/scripts/` (git-ignored) |
-| Known blockers | None. |
-| Next exact action | With the workers stopped: back up, migrate to 0008, switch the main folder to this branch, run the read-only terminal checks of session record 9, restart, watch. |
-| Last updated | 15 December 2026 (session record 9) |
+| Known blockers | Operator must stop the workers for the switch. |
+| Next exact action | With the workers and API stopped: back up, migrate to 0009, switch the main folder to `redesign/phase-6-dashboard`, restart, check the new pages. |
+| Last updated | 15 December 2026 (session record 10) |
 
 ## Phase 0 evidence
 
@@ -439,3 +439,18 @@ Consequence for the operator: if one broker's worker stops, the other stops open
 | Setup identity | stored on new signals |
 
 Limits: one quiet evening half-hour with no confirmed signal, so no order, arbitration or reconciliation ran live. Hourly closes, the US open and a frozen terminal were not covered live.
+
+### Session record 10 — Phase 6 built (15 December 2026)
+
+| Plan item | Result |
+|---|---|
+| Strategy comparison and live opportunity diagnostics | Strategies page (signals, trades, win rate, R, profit factor, drawdown, slippage, refusal reasons per strategy); Live status page |
+| Stage-by-stage latency telemetry | Bar stored, decision and each order step: median, 95%, 99%; app time and broker time apart |
+| Audited strategy controls and version visibility | Switch per strategy, reason required to switch off; rules, settings, limits, schema and analysis versions shown |
+| Emergency stop, disable and close-all remain functional | Tested through the API, also with the strategy switched off; a strategy switch never overrides them |
+
+- `strategy_settings.is_active` is false in the live database and was never read. Using it as the switch would have stopped trading on installation, so the switch is a new table that starts on for strict entry.
+- `early_entry` cannot be enabled from the dashboard or by editing the database row.
+- Pages checked in a browser on simulated data, and the endpoints on a copy of the live database (71 signals, all rejected: 64 too little room to the target, 7 stop too wide).
+- Order speed, slippage and results are empty until the first trade.
+- Prepared setups are shown as the current state per market; their history is not stored.

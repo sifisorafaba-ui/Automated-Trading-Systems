@@ -10,6 +10,7 @@ from app.api.market import _symbol
 from app.db.session import get_db
 from app.domain import CanonicalInstrument, SignalStatus
 from app.models import BrokerSymbol, TradingSignal
+from app.services import explain
 from app.strategies import service as signals
 from app.strategies.interfaces import NoTrade
 
@@ -18,6 +19,9 @@ router = APIRouter(tags=["signals"])
 
 def _signal_out(s: TradingSignal, symbol: str, full: bool = False) -> dict:
     out = {
+        "strategy": s.strategy.name, "strategy_version": s.strategy.version,
+        "opportunity": s.opportunity_key,
+        "why": explain.rejection(s.rejection_reason) if s.rejection_reason else None,
         "id": s.id, "uid": s.signal_uid, "account_id": s.account_id, "symbol": symbol,
         "status": s.status.value, "direction": s.direction.value, "setup_type": s.setup_type,
         "trigger_bar_time": s.trigger_bar_time.isoformat(),

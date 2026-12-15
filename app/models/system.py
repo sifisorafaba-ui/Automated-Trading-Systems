@@ -71,6 +71,30 @@ class TradingControl(Base):
     updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
 
 
+class StrategyControl(Base):
+    """Operator switch per strategy: may it open new trades? No row = off. Checked by the risk
+    engine together with the global, account and instrument switches, never instead of them."""
+
+    __tablename__ = "strategy_controls"
+
+    name: Mapped[str] = mapped_column(String(50), primary_key=True)
+    trading_enabled: Mapped[bool] = mapped_column(default=False)
+    reason: Mapped[str | None] = mapped_column(String(200))
+    updated_by: Mapped[str | None] = mapped_column(String(100))
+    updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
+
+
+class LiveStatus(Base):
+    """What a worker sees right now, for the dashboard only: one row per symbol and account,
+    overwritten every cycle. Nothing reads it to make a trading decision."""
+
+    __tablename__ = "live_status"
+
+    key: Mapped[str] = mapped_column(String(40), primary_key=True)  # symbol:<id> | account:<id>
+    updated_at: Mapped[datetime]
+    data: Mapped[dict] = mapped_column(JSONType, default=dict)
+
+
 class User(Base):
     """Dashboard/API user. role: 'viewer' (read only) or 'operator' (may change controls,
     limits and mappings). Passwords are stored as scrypt hashes only."""

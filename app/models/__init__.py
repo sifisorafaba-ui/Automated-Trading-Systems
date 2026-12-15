@@ -9,7 +9,14 @@ from app.models.broker import (
 )
 from app.models.market import Candle, MarketAnalysis, SupportResistanceZone
 from app.models.risk import RiskDecision, RiskReservation, RiskSetting
-from app.models.system import AuditEvent, NewsEvent, TradingControl, User
+from app.models.system import (
+    AuditEvent,
+    LiveStatus,
+    NewsEvent,
+    StrategyControl,
+    TradingControl,
+    User,
+)
 from app.models.trading import (
     StrategySetting,
     Trade,
@@ -25,11 +32,13 @@ __all__ = [
     "BrokerSymbol",
     "Candle",
     "Instrument",
+    "LiveStatus",
     "MarketAnalysis",
     "NewsEvent",
     "RiskDecision",
     "RiskReservation",
     "RiskSetting",
+    "StrategyControl",
     "StrategySetting",
     "SupportResistanceZone",
     "Trade",

@@ -1,5 +1,22 @@
 # Architecture and database design (Phases 1–10)
 
+## Redesign Phase 6: strategy controls, diagnostics and speed
+
+* **Strategy switch.** `strategy_controls` (migration 0009), one row per strategy; no row = off.
+  Checked in the `controls` risk gate and again just before sending, in addition to the global,
+  account and instrument switches. Changed with `PUT /strategies/{name}/trading` (operator role,
+  audited with the old and new value and the reason). `strategy_settings.is_active` is not used.
+* **Registry.** `app/strategies/registry.py` lists every strategy and whether it may ever trade.
+  That is a code decision made after validation: `early_entry` failed its test, so the dashboard
+  can't enable it and the risk engine refuses it even if its row says on.
+* **Live status.** Each worker overwrites `live_status` rows every slow cycle and after each
+  decision: last tick, last decision with its inputs, timing metrics. For the dashboard only;
+  nothing reads it to trade, and a failure to write it never disturbs the worker.
+* **Plain words.** `app/services/explain.py` turns decision codes and rejection reasons into
+  sentences. Unknown codes are shown as they are. The recorded reason stays on the signal.
+* Endpoints: `GET /strategies`, `/dashboard/diagnostics`, `/dashboard/latency`, `/system/config`.
+  Dashboard pages: Live status, Strategies; System shows speed and versions.
+
 ## Redesign Phase 5: arbitration, shared risk and order reconciliation
 
 Where this differs from "Phase 6 additions" and "15 gates" further down, this section is right.

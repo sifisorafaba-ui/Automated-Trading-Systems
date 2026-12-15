@@ -1,7 +1,9 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { api, setUnauthorizedHandler, type Me } from "./api";
 import Overview from "./pages/Overview";
+import Live from "./pages/Live";
 import Signals from "./pages/Signals";
+import Strategies from "./pages/Strategies";
 import Trades from "./pages/Trades";
 import Chart from "./pages/Chart";
 import Controls from "./pages/Controls";
@@ -9,7 +11,8 @@ import System from "./pages/System";
 import Validation from "./pages/Validation";
 
 const PAGES = [
-  ["overview", "Overview"], ["signals", "Signals"], ["trades", "Trades & performance"],
+  ["overview", "Overview"], ["live", "Live status"], ["strategies", "Strategies"],
+  ["signals", "Signals"], ["trades", "Trades & performance"],
   ["chart", "Chart"], ["controls", "Controls & risk"], ["system", "System"],
   ["validation", "Validation"],
 ] as const;
@@ -85,6 +88,8 @@ export default function App() {
       </nav>
       <main className="main">
         {page === "overview" && <Overview />}
+        {page === "live" && <Live />}
+        {page === "strategies" && <Strategies operator={operator} />}
         {page === "signals" && <Signals />}
         {page === "trades" && <Trades />}
         {page === "chart" && <Chart />}
