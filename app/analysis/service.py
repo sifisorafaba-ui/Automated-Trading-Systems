@@ -17,6 +17,7 @@ import pandas as pd
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
+from app.analysis.cache import AnalysisCache
 from app.analysis.engine import MIN_BARS, InsufficientData, TechnicalAnalysisEngine
 from app.analysis.interfaces import TimeframeAnalysis
 from app.domain import Timeframe
@@ -105,8 +106,10 @@ def store(db: Session, bs: BrokerSymbol, a: TimeframeAnalysis) -> MarketAnalysis
 
 
 def analyze_if_stale(db: Session, bs: BrokerSymbol, tf: Timeframe, server_offset_min: int,
-                     dst_rule: str, engine: TechnicalAnalysisEngine) -> MarketAnalysis | None:
-    """Analyse when the newest bar has no analysis yet for this engine version."""
+                     dst_rule: str, engine: TechnicalAnalysisEngine,
+                     cache: AnalysisCache | None = None) -> MarketAnalysis | None:
+    """Analyse when the newest bar has no analysis yet for this engine version. With a cache,
+    the result is kept for the strategy evaluation that follows."""
     last_bar = db.scalar(select(func.max(Candle.open_time)).where(
         Candle.broker_symbol_id == bs.id, Candle.timeframe == tf))
     if last_bar is None:
@@ -116,6 +119,9 @@ def analyze_if_stale(db: Session, bs: BrokerSymbol, tf: Timeframe, server_offset
         MarketAnalysis.analyzer_version == engine.version))
     if last_done is not None and _utc(last_done) >= _utc(last_bar):
         return None
+    if cache is not None:
+        _, a = cache.get(db, bs.id, tf, engine, server_offset_min, dst_rule)
+        return store(db, bs, a) if a is not None else None
     df = load_frame(db, bs.id, tf, ANALYSIS_BARS)
     if len(df) < MIN_BARS:
         return None

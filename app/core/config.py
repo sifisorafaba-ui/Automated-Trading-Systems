@@ -90,6 +90,9 @@ class Settings(BaseSettings):
     # A tick older than this is reported as stale (monitoring only in this phase).
     market_max_tick_age_s: int = Field(60, ge=5)
     market_metrics_log_s: int = Field(300, ge=30)
+    # Reuse frames and analyses of timeframes whose stored bars have not changed (redesign
+    # Phase 2, app/analysis/cache.py). false = reload and re-analyse everything each time.
+    analysis_cache: bool = True
     mt5_connect_timeout_ms: int = Field(60_000, ge=5_000)
     # false: workers only attach to a terminal you have opened; true: they start it themselves.
     mt5_auto_launch: bool = False

@@ -32,7 +32,8 @@ from decimal import Decimal
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.analysis.service import analyze_if_stale, engine_from_db
+from app.analysis.cache import AnalysisCache
+from app.analysis.service import ANALYSIS_BARS, analyze_if_stale, engine_from_db
 from app.brokers.interfaces import AccountSnapshot, BrokerAdapter, BrokerError
 from app.brokers.market_monitor import MarketMonitor
 from app.brokers.mt5_adapter import TerminalNotRunning
@@ -108,6 +109,7 @@ class BrokerWorker:
         self.risk = RiskEngine(settings)
         self.execution = ExecutionEngine(settings, self.risk)
         self.monitor = TradeMonitor(settings)
+        self.analysis = AnalysisCache(ANALYSIS_BARS) if settings.analysis_cache else None
         self.failures = 0
         self._last_slow: datetime | None = None
         self._last_metrics_log: datetime | None = None
@@ -194,6 +196,8 @@ class BrokerWorker:
                     >= timedelta(seconds=self.settings.market_metrics_log_s)):
                 self._last_metrics_log = now
                 log.info("%s %s", self.broker_code, self.market.report(now))
+                if self.analysis is not None:
+                    log.info("%s %s", self.broker_code, self.analysis.report())
         except BrokerError:
             if not self.adapter.is_connected():
                 raise
@@ -498,7 +502,7 @@ class BrokerWorker:
                 continue
             try:
                 with db.begin_nested():
-                    ev = signals.evaluate(db, m, account, self.now())
+                    ev = signals.evaluate(db, m, account, self.now(), self.analysis)
                     sig = signals.record(db, m, account, ev, self._source)
                 if sig is not None and sig.status is SignalStatus.CONFIRMED:
                     if self._execution_allowed(db):
@@ -528,7 +532,7 @@ class BrokerWorker:
                 try:
                     with db.begin_nested():
                         analyze_if_stale(db, m, tf, account.server_utc_offset_min,
-                                         rule_for(account.broker), engine)
+                                         rule_for(account.broker), engine, self.analysis)
                 except Exception as exc:
                     log.exception("analysis failed for %s %s", m.symbol, tf)
                     audit(db, AuditCategory.ANALYSIS, self._source, "analysis_failed",

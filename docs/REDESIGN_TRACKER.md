@@ -18,8 +18,8 @@ Approved direction (plan section 1):
 |---|---|---|
 | 0 — Baseline | **COMPLETE** (14 Dec 2026) | Repository = ZIP (1,144 files identical). Versions and configuration recorded. DB backup `backups/trading-20261214-194954.dump`. 287 tests passing. Latency measured. README corrected. Branch `redesign/phase-1-market-monitoring`, commit `ed64567`. |
 | 1 — Market monitoring | **COMPLETE** (15 Dec 2026) | Commit `49ba9c1`. 303 tests pass. Live run on both demo terminals, 07:40–08:12 UTC: M5 close→stored median 1.27 s (was about 280 s), no duplicate, rejected or missing bars. See session record 3, including a 5-minute RCG server outage during the run. |
-| 2 — Incremental analysis | IN PROGRESS | Branch `redesign/phase-2-incremental-analysis`, in its own worktree. |
-| 3 — Strict strategy integration | NOT STARTED | |
+| 2 — Incremental analysis | **COMPLETE** (15 Dec 2026), not yet on the live workers | 314 tests pass. 3,600 real M5 steps replayed across six symbols: cached and full evaluation identical at every step. Evaluation about 300 ms → 107 ms in that replay. See session record 4. |
+| 3 — Strict strategy integration | IN PROGRESS | Branch `redesign/phase-3-strict-on-bar-close`. |
 | 4 — Early-entry strategy | NOT STARTED | |
 | 5 — Arbitration/risk/execution | NOT STARTED | |
 | 6 — Dashboard/metrics | NOT STARTED | |
@@ -29,15 +29,15 @@ Approved direction (plan section 1):
 
 | Field | Value |
 |---|---|
-| Current phase | Phase 2 — Incremental analysis |
-| Current task | Inspect `app/analysis/service.py`, `engine.py` and the worker's analysis step; measure what is recomputed today. |
-| Last completed task | Phase 1 live acceptance (session record 3). |
-| Last test run | 14 Dec 2026, full suite (`pytest -q`) and `ruff check app tests` |
-| Test result | 303 passed, 0 failed (243 s); ruff: all checks passed |
-| Current branch / commit | `redesign/phase-1-market-monitoring` (from `main` @ `2e33b6b`); Phase 0 commit `ed64567`; Phase 1 commit recorded in session record 2 |
+| Current phase | Phase 3 — Strict strategy on the faster pipeline |
+| Current task | Evaluate the unchanged strict strategy as soon as a completed M5 bar is stored. |
+| Last completed task | Phase 2 (session record 4). |
+| Last test run | 15 Dec 2026, full suite and `ruff check app tests` |
+| Test result | 314 passed, 0 failed (225 s); ruff clean |
+| Current branch / commit | Phases 2–3 are built in the worktree `C:\dev\ats-phase2`. The live workers run Phase 1 from `C:\dev\Automated-Trading-System`. |
 | Files changed in latest session | see session record 2 |
 | Known blockers | None. |
-| Next exact action | Track the latest analysed candle by symbol/timeframe/engine version and recompute only what changed (Phase 2, first two checkboxes). |
+| Next exact action | Phase 3 code, tests and decision parity; then operator approval before the live workers are switched. |
 | Last updated | 15 December 2026 (session 3) |
 
 ## Phase 0 evidence
@@ -207,3 +207,35 @@ error occurred on 14 Dec at 12:40 UTC, before this change.
 
 Limits of this evidence: one quiet 32-minute window on a Tuesday morning. It does not cover the
 US open, the D1 rollover or a weekend reopening.
+
+### Session record 4 — 15 December 2026
+
+| Field | Record |
+|---|---|
+| Phase / task | Phase 2 — incremental analysis |
+| Objective | Recompute only timeframes whose bars changed, with results identical to the full analysis. |
+| Files changed | `app/analysis/cache.py` (new), `app/analysis/engine.py`, `app/analysis/service.py`, `app/strategies/service.py`, `app/brokers/worker.py`, `app/core/config.py`, `.env.example`, `tests/test_analysis_cache.py` (new, 11 tests) |
+| Tests/commands executed | `pytest -q` (full); `ruff check app tests`; cached-vs-full replay of stored bars into a scratch SQLite database |
+| Test results | 314 passed, 0 failed. Replay: 0 differences in 3,600 steps. |
+| Remaining work | Phases 3–7 |
+
+Finding: stored analysis was already incremental. The repeated work was in
+`strategies/service.evaluate`, which reloaded and re-analysed all five timeframes on every
+evaluation (about 425 ms per symbol on the live database, mostly loading).
+
+What was implemented:
+1. `AnalysisCache` keeps each symbol/timeframe's frame and analysis. Every use first reads a fingerprint of the stored window (first and last open time, count, max and sum of row ids) and compares it with the engine version and parameters, server offset and DST rule. Any difference recomputes.
+2. The worker shares one cache between analysis storage and the strategy. The API and any caller without a cache still use the full path.
+3. Non-default engine parameters are now part of `analyzer_version` (`ta-1.0+<hash>`). Before, a parameter change left old stored analyses counted as current until the next bar. Default parameters keep `ta-1.0`.
+4. `ANALYSIS_CACHE=false` restores full recomputation.
+
+Replay evidence (300 M5 steps per symbol in each window; decision, all five analyses and all
+five frames compared at each step):
+
+| Window | Steps | Differences | Full | Cached |
+|---|---|---|---|---|
+| 14–15 Dec | 1,800 | 0 | 300 ms | 108 ms |
+| 30 Oct–3 Nov (US clock change and a weekend) | 1,800 | 0 | 299 ms | 107 ms |
+
+Known limit: editing bar prices directly in SQL does not change the fingerprint. Restart the
+worker after doing that. The application itself only inserts or deletes bars.

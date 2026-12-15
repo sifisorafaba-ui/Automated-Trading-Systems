@@ -1,5 +1,7 @@
 """(3) Technical Analysis Engine: one timeframe of completed bars -> TimeframeAnalysis."""
 
+import hashlib
+import json
 import math
 
 import pandas as pd
@@ -46,6 +48,12 @@ class TechnicalAnalysisEngine:
     def __init__(self, params: dict | None = None):
         self.p = {**DEFAULT_PARAMS, **{k: v for k, v in (params or {}).items()
                                       if k in DEFAULT_PARAMS}}
+        self.params_key = json.dumps(self.p, sort_keys=True, default=str)
+        # Non-default parameters are part of the version, so stored results made with other
+        # parameters never count as current. Defaults keep the plain version.
+        if self.params_key != json.dumps(DEFAULT_PARAMS, sort_keys=True, default=str):
+            digest = hashlib.sha256(self.params_key.encode()).hexdigest()[:8]
+            self.version = f"{VERSION}+{digest}"
 
     def analyze(self, bars: pd.DataFrame, timeframe: Timeframe,
                 server_offset_min: int = 0, dst_rule: str = "none") -> TimeframeAnalysis:

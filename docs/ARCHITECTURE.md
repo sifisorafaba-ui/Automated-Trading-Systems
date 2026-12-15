@@ -1,5 +1,11 @@
 # Architecture and database design (Phases 1–10)
 
+## Redesign Phase 2: incremental analysis
+
+`app/analysis/cache.py` reuses a timeframe's frame and analysis only while a fingerprint of the
+stored bars, the engine version and parameters, and the server-time rule all match. PostgreSQL
+is checked on every use, so reuse never depends on age. `ANALYSIS_CACHE=false` disables it.
+
 ## Redesign Phase 1: market monitoring (see docs/REDESIGN_TRACKER.md)
 
 * The worker has two cadences:

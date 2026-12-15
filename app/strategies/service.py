@@ -16,7 +16,8 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from app.analysis.mtf import MultiTimeframeEngine
+from app.analysis.cache import AnalysisCache
+from app.analysis.mtf import MultiTimeframeEngine, build_view
 from app.analysis.service import ANALYSIS_BARS, engine_from_db, store
 from app.domain import AuditCategory, Severity, SignalStatus, Timeframe
 from app.market_data.servertime import rule_for
@@ -59,21 +60,30 @@ def min_risk_reward(db: Session):
 
 
 def evaluate(db: Session, bs: BrokerSymbol, account: TradingAccount,
-             now: datetime | None = None) -> Evaluation:
+             now: datetime | None = None, cache: AnalysisCache | None = None) -> Evaluation:
+    """Evaluate on the stored bars. `cache` only avoids repeating work for timeframes whose
+    bars have not changed; without it every timeframe is loaded and analysed again."""
     now = now or datetime.now(UTC)
-    frames = {tf: load_frame(db, bs.id, tf, ANALYSIS_BARS) for tf in Timeframe}
+    offset, rule = account.server_utc_offset_min or 0, rule_for(account.broker)
+    engine = engine_from_db(db)
+    analyses = {}
+    if cache is None:
+        frames = {tf: load_frame(db, bs.id, tf, ANALYSIS_BARS) for tf in Timeframe}
+    else:
+        frames = {}
+        for tf in Timeframe:
+            frames[tf], analyses[tf] = cache.get(db, bs.id, tf, engine, offset, rule)
     short = [tf.value for tf, df in frames.items() if len(df) < 50]
     strategy, setting_id = strategy_from_db(db)
     if short:
         return Evaluation(NoTrade("insufficient_data", "data", {"short": short}), None,
                           setting_id)
-    mtf = MultiTimeframeEngine(engine_from_db(db), strategy.p["htf_alignment"],
-                               account.server_utc_offset_min or 0, rule_for(account.broker))
-    view = mtf.analyze(frames)
+    mode = strategy.p["htf_alignment"]
+    view = (build_view(analyses, frames, mode) if cache is not None
+            else MultiTimeframeEngine(engine, mode, offset, rule).analyze(frames))
     ctx = SymbolContext(symbol=bs.symbol, digits=bs.digits if bs.digits is not None else 5,
                         stops_level_points=bs.stops_level_points or 0,
-                        server_offset_min=account.server_utc_offset_min or 0,
-                        dst_rule=rule_for(account.broker),
+                        server_offset_min=offset, dst_rule=rule,
                         **({"min_risk_reward": rr} if (rr := min_risk_reward(db)) else {}))
     decision = strategy.evaluate(view, ctx, now)
     if isinstance(decision, SignalCandidate):
