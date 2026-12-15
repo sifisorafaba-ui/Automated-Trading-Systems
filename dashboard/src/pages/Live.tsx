@@ -50,8 +50,7 @@ export default function Live() {
                   <td>{ago(secs(m.last_analysis, d.now))}
                     {m.analysis_behind && <> <Badge kind="warn">behind</Badge></>}</td>
                   <td className="num">{m.decision?.after_close_s === undefined
-                    || m.decision?.after_close_s === null ? "–"
-                    : m.decision.after_close_s > 300 ? "at start-up"
+                    ? "–" : m.decision.after_close_s === null ? "at start-up"
                       : `${m.decision.after_close_s} s`}</td>
                 </tr>);
             })}</tbody>

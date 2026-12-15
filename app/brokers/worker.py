@@ -289,7 +289,18 @@ class BrokerWorker:
                               self.broker_code)
                 self._publish_failed = True
 
-    def _remember(self, bs_id: int, decision, outcome: str, bar: datetime, lag: float) -> None:
+    def _timely(self, m5_open: datetime, lag: float) -> bool:
+        """False for a bar that closed before this worker could decide: before it connected or
+        during the settling time. Its delay is the start-up, not the speed of the system."""
+        if lag >= TF_SECONDS[Timeframe.M5]:
+            return False
+        if self._connected_at is None:
+            return True
+        ready = self._connected_at + timedelta(seconds=self.settings.worker_settle_s)
+        return m5_open + timedelta(seconds=TF_SECONDS[Timeframe.M5]) >= ready
+
+    def _remember(self, bs_id: int, decision, outcome: str, bar: datetime,
+                  lag: float | None) -> None:
         if isinstance(decision, NoTrade):
             stage, details = decision.stage, decision.details
         else:
@@ -299,7 +310,7 @@ class BrokerWorker:
         keep = ("htf", "direction", "setup", "stale", "m5_close_beyond_ema20", "rejection")
         self._decisions[bs_id] = json.loads(json.dumps({
             "outcome": outcome, "stage": stage, "bar": bar.isoformat(),
-            "at": self.now().isoformat(), "after_close_s": round(lag, 1),
+            "at": self.now().isoformat(), "after_close_s": None if lag is None else round(lag, 1),
             "details": {k: details[k] for k in keep if k in details}}, default=str))
 
     def _bars_ready(self, db: Session, account: TradingAccount, bs_id: int,
@@ -688,10 +699,11 @@ class BrokerWorker:
                         self._shadow_risk(db, sig)
                 self._last_eval[m.id] = last_m5
                 lag = (self.now() - last_m5).total_seconds() - TF_SECONDS[Timeframe.M5]
-                if lag < TF_SECONDS[Timeframe.M5]:      # not a bar from before a restart
+                timely = self._timely(last_m5, lag)
+                if timely:
                     self.market.metrics.decide_s.append(round(lag, 3))
                 outcome = signals.describe(ev.decision)
-                self._remember(m.id, ev.decision, outcome, last_m5, lag)
+                self._remember(m.id, ev.decision, outcome, last_m5, lag if timely else None)
                 if self._last_decision.get(m.id) != outcome:
                     self._last_decision[m.id] = outcome
                     audit(db, AuditCategory.SIGNAL, self._source, "decision",

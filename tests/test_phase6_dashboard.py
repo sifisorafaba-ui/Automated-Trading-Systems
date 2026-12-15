@@ -267,3 +267,13 @@ def test_defaults(db):
     assert controls.get_controls(db).mode is AccountMode.DEMO
     assert [s.name for s in STRATEGIES.values() if s.tradable] == [STRICT]
     assert not controls.get_controls(db).auto_trading_enabled and ON.trading_enabled and D(1)
+
+
+def test_start_up_delay_is_not_counted_as_decision_speed(world):
+    w = world["worker"]
+    w.settings = w.settings.model_copy(update={"worker_settle_s": 120})
+    w._connected_at = start = world["fake"].now.replace(minute=7, second=30)
+    bar = start.replace(minute=0, second=0)                # closed at :05, before connecting
+    assert not w._timely(bar, 160.0)
+    assert not w._timely(bar.replace(minute=0), 400.0)
+    assert w._timely(bar.replace(minute=5), 2.5)           # closes at :10, after settling
