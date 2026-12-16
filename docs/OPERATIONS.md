@@ -80,6 +80,8 @@ switch.
 
 ## 6. Windows VPS deployment
 
+To move to another PC, follow [MOVING.md](MOVING.md) instead.
+
 1. VPS: Windows Server 2022 or Windows 11, 4 vCPU / 8 GB, in a London or New York region (close to both brokers' servers). Keep it updated with Windows Update. Open RDP only, restricted to your IP. Use a strong admin password and an account without admin rights for daily use.
 2. Install Docker Desktop (or PostgreSQL 16 natively), Python 3.13, Git and both MT5 terminals. Log in to each demo account, turn Algo Trading on, and tick "Allow algorithmic trading" in the terminal options.
 3. Copy the project (without `.venv`, `data/`, `logs/`, `reports/`), run `python -m venv .venv` and `.venv\Scripts\pip install -r requirements.txt`, then build the dashboard with `cd dashboard; npm ci; npm run build`.

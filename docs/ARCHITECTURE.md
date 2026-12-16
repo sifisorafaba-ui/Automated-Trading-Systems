@@ -1,5 +1,13 @@
 # Architecture and database design (Phases 1–10)
 
+## Moving between computers
+
+`scripts/prepare_move.ps1` and `setup_pc.ps1` (shared helpers in `common.ps1`) use `app/ops/move.py`.
+`data/RETIRED.txt` stops the supervisor and workers of a retired copy. The execution engine also
+refuses new trades while a position with our magic number is not in its own database, and a restored
+database continues its trade numbers 1,000 higher. `requirements.lock.txt` pins the tested versions;
+`docker-compose.yml` has a fixed project name, so the container name doesn't depend on the folder.
+
 ## Redesign Phase 7: validation
 
 * `docs/DEMO_TEST_PLAN.md` holds the stages, pass mark and release gate, written before the test.

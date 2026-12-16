@@ -33,11 +33,11 @@ Approved direction (plan section 1):
 | Current task | Move to the computer the bot will stay on, then stage 1 of the demo test plan. |
 | Last completed task | Phase 6 (session record 10). |
 | Last test run | 15 Dec 2026, full suite and `ruff check app tests` |
-| Test result | 474 passed, 14 skipped (PostgreSQL: last run 15 Dec, 14 passed; not repeated since the spread limit was added); ruff clean |
+| Test result | 493 passed, 15 skipped (PostgreSQL: last run 15 Dec, 14 passed; not repeated since the spread limit was added, one new test never run); ruff clean |
 | Current branch / commit | `main` contains Phases 0–6. The live workers run `a6935d8` from `C:\dev\Automated-Trading-System`; `main` adds only a display fix for decision speed and notes. |
 | Files changed in latest session | `docs/` only; scripts in `data/research/scripts/` (git-ignored) |
 | Known blockers | Phase 7 needs the bot to run without gaps; on this PC it stops whenever the PC is off. |
-| Next exact action | Write the setup script for the new computer (native PostgreSQL option), move, run the PostgreSQL tests there, then stage 1. |
+| Next exact action | Put this code on the old computer, run `prepare_move.ps1`, then `setup_pc.ps1` on the personal PC (`docs/MOVING.md`), then stage 1 of the demo test plan. |
 | Last updated | 16 December 2026 (session record 11) |
 
 ## Phase 0 evidence
@@ -490,3 +490,13 @@ Found and fixed:
 3. **Readiness could pass a strategy without an edge.** New `edge` check; it fails for strict entry.
 4. The forward test now has a start mark, measures running time (95% of market hours required) and lists operator actions.
 5. The forward report and backtest read the newest settings row of any strategy; now only strict entry's.
+
+### Session record 12 — move scripts (16 December 2026)
+
+`scripts/prepare_move.ps1`, `scripts/setup_pc.ps1`, `app/ops/move.py`, `docs/MOVING.md`.
+
+- Rehearsed end to end with two throwaway copies: cancel, refuse a wrong folder, pack, retire, refuse to start, refuse a damaged package, fresh install of every Python package, restore, run again, undo.
+- **Not rehearsed for real:** Docker and PostgreSQL were replaced by a stand-in because Docker was off, so the real `pg_restore`, the trade-number step and the program installation with winget run for the first time during the move. The old computer stays intact, so a failure there costs only time.
+- Found: `start_trading.ps1` and `backup_db.ps1` stopped with an error when Docker was closed. Fixed.
+- Found: the container name followed the folder name, and GitHub's copy has a different one. Fixed.
+- Found: Python package versions were not pinned. Added `requirements.lock.txt`.
