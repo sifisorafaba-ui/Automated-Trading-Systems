@@ -129,35 +129,46 @@ def set_env(path: Path, key: str, value: str) -> None:
 
 
 def choose_terminals(env: Path, s: Settings, found: list[Path], ask=input, say=print) -> bool:
-    """Keep paths that exist; otherwise take the folder that names the broker, else ask."""
-    used, ok = set(), True
+    """Keep paths that exist. Otherwise take the folder that names the broker, then the only one
+    left, else ask. `check --terminals` later proves which broker each one is logged in to."""
+    chosen = {c: Path(p) for c in BROKERS if (p := s.terminal_path(c)) and Path(p).is_file()}
+    for c, p in chosen.items():
+        say(f"  {c}: {p}")
+
+    def free() -> list[Path]:
+        used = {str(p).lower() for p in chosen.values()}
+        return [f for f in found if str(f).lower() not in used]
+
+    def take(code: str, path: Path, why: str) -> None:
+        chosen[code] = path
+        set_env(env, BROKERS[code][0], str(path))
+        say(f"  {code}: {path} ({why}; saved to .env)")
+
+    for code, (_, words) in BROKERS.items():
+        named = [f for f in free() if any(w in str(f.parent).lower() for w in words)]
+        if code not in chosen and len(named) == 1:
+            take(code, named[0], "named after the broker")
     for code in BROKERS:
-        p = s.terminal_path(code)
-        if p and Path(p).is_file():
-            used.add(str(Path(p)).lower())
-            say(f"  {code}: {p}")
-    for code, (key, words) in BROKERS.items():
-        p = s.terminal_path(code)
-        if p and Path(p).is_file():
+        if code in chosen:
             continue
-        free = [f for f in found if str(f).lower() not in used]
-        named = [f for f in free if any(w in str(f.parent).lower() for w in words)]
-        pick = named[0] if len(named) == 1 else None
-        if pick is None and free:
+        left = free()
+        if len(left) == 1 and len(chosen) == len(BROKERS) - 1:
+            take(code, left[0], "the only other terminal here")
+            continue
+        answer = ""
+        if left:
             say(f"  {code}: which of these is the {code} terminal?")
-            for i, f in enumerate(free, 1):
-                say(f"    {i}. {f}")
-            answer = ask("  Number (Enter to skip): ").strip()
-            if answer.isdigit() and 1 <= int(answer) <= len(free):
-                pick = free[int(answer) - 1]
-        if pick is None:
-            say(f"  {code}: no terminal set. Install it and run this step again")
-            ok = False
-            continue
-        set_env(env, key, str(pick))
-        used.add(str(pick).lower())
-        say(f"  {code}: {pick} (saved to .env)")
-    return ok
+            for n, f in enumerate(left, 1):
+                say(f"    {n}. {f}")
+            try:
+                answer = ask("  Number (Enter to skip): ").strip()
+            except EOFError:
+                say("")
+        if answer.isdigit() and 1 <= int(answer) <= len(left):
+            take(code, left[int(answer) - 1], "your choice")
+        else:
+            say(f"  [FIX] {code}: no terminal set. Install it, then run the setup again")
+    return len(chosen) == len(BROKERS)
 
 
 # ---- new computer: tests and checks --------------------------------------------------------------
@@ -282,7 +293,7 @@ def main(argv=None) -> int:
     if args.terminals:
         ok = show(terminal_checks(s)) and ok
     print(f"Checked {datetime.now(UTC):%Y-%m-%d %H:%M} UTC: "
-          + ("everything is ready." if ok else "fix the lines marked FIX."))
+          + ("no problems found." if ok else "fix the lines marked FIX."))
     return 0 if ok else 1
 
 

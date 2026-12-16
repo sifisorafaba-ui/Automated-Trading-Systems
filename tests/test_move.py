@@ -110,18 +110,34 @@ def _terminals(tmp_path, *names):
     return move.find_terminals([tmp_path])
 
 
-def test_terminals_are_found_named_or_asked(tmp_path):
-    env = tmp_path / ".env"
+def _pick(tmp_path, names, answers=()):
+    env, left = tmp_path / ".env", list(answers)
     env.write_text("EXNESS_MT5_TERMINAL_PATH=Z:\\gone\\terminal64.exe\n")
     s = Settings(_env_file=None, exness_mt5_terminal_path="Z:\\gone\\terminal64.exe")
-    found = _terminals(tmp_path, "MetaTrader 5", "MetaTrader 5 EXNESS", "Other MT5")
-    asked = []
-    assert move.choose_terminals(env, s, found, ask=lambda q: asked.append(q) or "1",
-                                 say=lambda *_: None)
-    text = env.read_text()
-    assert "MetaTrader 5 EXNESS" in next(x for x in text.splitlines() if x.startswith("EXNESS"))
-    rcg = next(x for x in text.splitlines() if x.startswith("RCG"))
-    assert rcg.endswith(str(Path("MetaTrader 5") / "terminal64.exe")) and len(asked) == 1
+
+    def ask(_q):
+        if not left:
+            raise EOFError
+        return left.pop(0)
+    ok = move.choose_terminals(env, s, _terminals(tmp_path, *names), ask=ask,
+                               say=lambda *_: None)
+    return ok, dict(x.split("=", 1) for x in env.read_text().splitlines())
+
+
+def test_the_usual_two_terminals_need_no_question(tmp_path):
+    ok, env = _pick(tmp_path, ["MetaTrader 5", "MetaTrader 5 EXNESS"])
+    assert ok and "MetaTrader 5 EXNESS" in env["EXNESS_MT5_TERMINAL_PATH"]
+    assert env["RCG_MT5_TERMINAL_PATH"].endswith(str(Path("MetaTrader 5") / "terminal64.exe"))
+
+
+def test_a_third_terminal_makes_it_ask(tmp_path):
+    ok, env = _pick(tmp_path, ["MetaTrader 5", "MetaTrader 5 EXNESS", "Other MT5"], ["2"])
+    assert ok and "Other MT5" in env["RCG_MT5_TERMINAL_PATH"]
+
+
+def test_no_answer_is_not_a_crash(tmp_path):
+    ok, env = _pick(tmp_path, ["MetaTrader 5", "MetaTrader 5 EXNESS", "Other MT5"])
+    assert not ok and "RCG_MT5_TERMINAL_PATH" not in env
 
 
 def test_missing_terminal_is_reported(tmp_path):
