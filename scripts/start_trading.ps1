@@ -14,20 +14,18 @@ $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 $py = Join-Path $root ".venv\Scripts\python.exe"
 
-function Test-Docker { docker info --format "{{.ServerVersion}}" 2>$null | Out-Null; return ($LASTEXITCODE -eq 0) }
+. "$PSScriptRoot\common.ps1"
+if (Test-Path (Join-Path $root "data\RETIRED.txt")) {
+    Write-Host "This computer was retired: $((Get-Content (Join-Path $root 'data\RETIRED.txt')) -join ' ')"
+    Write-Host "The bot runs on another computer now. To use this one again, stop the other first, then:"
+    Write-Host "    powershell -ExecutionPolicy Bypass -File scripts\prepare_move.ps1 -Undo"
+    exit 1
+}
 
 Write-Host "1/4 Docker and database"
-if (-not (Test-Docker)) {
-    Start-Process "C:\Program Files\Docker\Docker\Docker Desktop.exe"
-    $tries = 0
-    while (-not (Test-Docker) -and $tries -lt 60) { Start-Sleep 3; $tries++ }
-    if (-not (Test-Docker)) { throw "Docker Desktop did not start within 3 minutes." }
-}
-docker compose up -d db | Out-Null
-$tries = 0
-do { Start-Sleep 2; $health = docker inspect -f "{{.State.Health.Status}}" automated-trading-system-db-1; $tries++ }
-until ($health -eq "healthy" -or $tries -gt 30)
-Write-Host "    database: $health"
+Start-DockerEngine
+Start-Database
+Write-Host "    database: healthy"
 
 Write-Host "2/4 MT5 terminals"
 & $py -c "from app.core.config import get_settings; from app.brokers.mt5_adapter import terminal_running as t; s=get_settings(); [print('    ', b, 'open' if t(s.terminal_path(b)) else 'CLOSED - open it and switch Algo Trading on') for b in ('RCG','EXNESS')]"

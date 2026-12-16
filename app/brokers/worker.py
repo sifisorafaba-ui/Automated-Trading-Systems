@@ -836,6 +836,10 @@ def main(argv: list[str] | None = None) -> int:
     settings = get_settings()
     configure_logging(settings.log_level, settings.log_dir,
                       filename=f"worker-{args.broker.lower()}.log")
+    from app.ops.move import retired
+    if why := retired():
+        log.error(why)
+        return 3
     path = settings.terminal_path(args.broker)
     if not path:
         log.error("%s_MT5_TERMINAL_PATH is not set in .env", args.broker)

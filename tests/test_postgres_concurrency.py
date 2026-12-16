@@ -250,3 +250,15 @@ def test_waiting_for_the_risk_lock_is_bounded(pg):
         with pytest.raises(OperationalError):
             RiskEngine(s).evaluate(db, db.get(TradingSignal, sid), Terminal(), "enforce")
         assert time.monotonic() - began < 3
+
+
+def test_new_computer_gets_clear_trade_numbers(pg):
+    from sqlalchemy import text
+
+    from app.ops.move import TRADE_ID_GAP, activate
+    with pg() as db:
+        activate(db)
+        first = db.scalar(text("SELECT nextval('trades_id_seq')"))
+        assert first > TRADE_ID_GAP
+        activate(db)                             # running it again never goes back
+        assert db.scalar(text("SELECT nextval('trades_id_seq')")) > first

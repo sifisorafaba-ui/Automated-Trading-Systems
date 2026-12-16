@@ -2,7 +2,9 @@
 
 execute(signal) runs the specification's order workflow:
 
- 1. duplicate checks: no trade for this signal; no open position of ours on this symbol
+ 1. duplicate checks: no trade for this signal; no open position of ours on this symbol; no
+    position with our magic number that this database doesn't know (a second copy of the system
+    trading the same account)
  2. risk engine in ENFORCE mode: every gate (including: has this setup been traded already,
     by any strategy?) + volume + atomic risk reservation
  3. trade row saved as PENDING, with the reservation linked to it. PENDING = never sent.
@@ -22,12 +24,13 @@ with its reservation held; the trade monitor finds out what happened (monitor.py
 in the order comment ("ats:<id>") is the key that links an order to its trade.
 """
 
+import re
 import time
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.brokers.interfaces import OrderPlacementDisabled, OrderRequest
@@ -92,6 +95,18 @@ def broker_time_utc(db: Session, account_id: int, server_time: datetime) -> date
     return server_to_utc(server_time, acc.server_utc_offset_min, rule_for(acc.broker))
 
 
+def is_known(db: Session, account_id: int, pos) -> bool:
+    """Does one of our own trades on this account explain this position?"""
+    refs = [x for x in (pos.ticket, pos.identifier) if x]
+    if db.scalar(select(Trade.id).where(Trade.account_id == account_id, or_(
+            Trade.broker_position_ticket.in_(refs), Trade.broker_order_ticket.in_(refs)))):
+        return True
+    m = re.fullmatch(r"ats:(\d+)", pos.comment or "")
+    t = db.get(Trade, int(m[1])) if m else None       # sent, but its ticket never reached us
+    return (t is not None and t.account_id == account_id and t.direction is pos.direction
+            and t.broker_position_ticket is None)
+
+
 class ExecutionEngine:
     def __init__(self, settings: Settings, risk: RiskEngine | None = None, sleep=time.sleep,
                  clock=time.monotonic):
@@ -112,7 +127,15 @@ class ExecutionEngine:
         if db.scalar(select(Trade.id).where(Trade.account_id == account.id,
                                             Trade.signal_id == signal.id)):
             return ExecutionOutcome(None, "skipped", "signal already has a trade")
-        theirs = [p for p in adapter.positions(self.s.magic_number) if p.symbol == bs.symbol]
+        ours = adapter.positions(self.s.magic_number)
+        if foreign := [p for p in ours if not is_known(db, account.id, p)]:
+            audit(db, AuditCategory.EXECUTION, source, "second_copy_suspected",
+                  f"Position {foreign[0].ticket} {foreign[0].symbol} carries our magic number but "
+                  f"is not in this database. Is the bot also running on another computer?",
+                  Severity.CRITICAL, account_id=account.id, signal_id=signal.id)
+            return self._reject(db, signal, None, f"unknown position {foreign[0].ticket}: the bot "
+                                "may be running on another computer", source)
+        theirs = [p for p in ours if p.symbol == bs.symbol]
         if theirs:
             return self._reject(db, signal, None, f"position already open at the broker "
                                                   f"(ticket {theirs[0].ticket})", source)

@@ -177,6 +177,10 @@ def main() -> int:
 
     s = get_settings()
     configure_logging(s.log_level, s.log_dir, filename="supervisor.log")
+    from app.ops.move import retired
+    if why := retired():
+        log.error(why)
+        return 3
     cmds = worker_commands()
     if not cmds:
         log.error("no MT5 terminals configured/found; set *_MT5_TERMINAL_PATH in .env")

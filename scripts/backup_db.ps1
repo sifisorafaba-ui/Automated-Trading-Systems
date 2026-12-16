@@ -9,8 +9,8 @@ $container = "automated-trading-system-db-1"
 $dir = Join-Path $root "backups"
 New-Item -ItemType Directory -Force $dir | Out-Null
 
-$state = docker inspect -f "{{.State.Running}}" $container 2>$null
-if ($state -ne "true") { Write-Error "database container $container is not running"; exit 2 }
+cmd /c "docker inspect -f ""{{.State.Running}}"" $container 2>nul | findstr /x true >nul"
+if ($LASTEXITCODE -ne 0) { Write-Error "database container $container is not running"; exit 2 }
 
 $name = "trading-{0}.dump" -f (Get-Date).ToUniversalTime().ToString("yyyyMMdd-HHmmss")
 # Dump inside the container and copy the file out: piping binary through PowerShell corrupts it.

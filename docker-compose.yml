@@ -1,3 +1,7 @@
+# Fixed name: otherwise it comes from the folder name, and the scripts could not find the
+# container in a copy downloaded under another name.
+name: automated-trading-system
+
 services:
   db:
     image: postgres:16

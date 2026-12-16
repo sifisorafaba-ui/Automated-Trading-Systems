@@ -31,6 +31,7 @@ CATEGORIES = [
     ("risk: correlation", "Related positions limit"),
     ("risk: margin", "Not enough free margin"),
     ("position already open", "Position already open"),
+    ("unknown position", "Another copy of the bot may be running"),
     ("not sent", "Stopped before sending"),
     ("the order was never sent", "Stopped before sending"),
     ("broker", "Refused by the broker"),
