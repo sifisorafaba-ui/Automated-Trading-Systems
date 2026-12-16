@@ -23,22 +23,22 @@ Approved direction (plan section 1):
 | 4 — Early-entry strategy | **COMPLETE** (15 Dec 2026); strategy **failed**, stays off | All plan tasks done. Six variants tested with costs on M1 bars; the chosen one failed its pass mark. Not connected to the worker. 371 tests pass. See session record 8. Branch `redesign/phase-4-early-entry`, merged to `main`. |
 | 5 — Arbitration/risk/execution | **COMPLETE** (15 Dec 2026), live | Branch `redesign/phase-5-execution-safety`, commit `850aab0`, merged to `main`. 422 tests + 14 PostgreSQL concurrency tests pass. Migration 0008 installed. Live acceptance 17:13–17:44 UTC. No real order has gone through the new code yet. See session record 9. |
 | 6 — Dashboard/metrics | **COMPLETE** (15 Dec 2026), live | Branch `redesign/phase-6-dashboard`, commit `a6935d8`, merged to `main`. 449 tests + 14 PostgreSQL tests pass. Migration 0009 installed. Live acceptance 18:22–18:43 UTC. See session record 10. |
-| 7 — Demo validation/release | NOT STARTED | |
+| 7 — Demo validation/release | IN PROGRESS | Failure drills, readiness checks and test rules done (`docs/DEMO_TEST_PLAN.md`). The long demo run starts on the operator's personal PC or VPS. See session record 11. |
 
 ## Current checkpoint
 
 | Field | Value |
 |---|---|
-| Current phase | Phase 7 — Demo forward validation and release gate (not started) |
-| Current task | None. Waiting for the operator. |
+| Current phase | Phase 7 — Demo forward validation and release gate |
+| Current task | Move to the computer the bot will stay on, then stage 1 of the demo test plan. |
 | Last completed task | Phase 6 (session record 10). |
 | Last test run | 15 Dec 2026, full suite and `ruff check app tests` |
-| Test result | 449 passed, 14 skipped (PostgreSQL, run separately: 14 passed); ruff clean |
+| Test result | 474 passed, 14 skipped (PostgreSQL: last run 15 Dec, 14 passed; not repeated since the spread limit was added); ruff clean |
 | Current branch / commit | `main` contains Phases 0–6. The live workers run `a6935d8` from `C:\dev\Automated-Trading-System`; `main` adds only a display fix for decision speed and notes. |
 | Files changed in latest session | `docs/` only; scripts in `data/research/scripts/` (git-ignored) |
 | Known blockers | Phase 7 needs the bot to run without gaps; on this PC it stops whenever the PC is off. |
-| Next exact action | Operator decides where Phase 7 runs (this PC or a VPS). |
-| Last updated | 15 December 2026 (session record 10) |
+| Next exact action | Write the setup script for the new computer (native PostgreSQL option), move, run the PostgreSQL tests there, then stage 1. |
+| Last updated | 16 December 2026 (session record 11) |
 
 ## Phase 0 evidence
 
@@ -469,3 +469,24 @@ Limits: one quiet evening half-hour with no confirmed signal, so no order, arbit
 - Found: the first decision after a start includes the 2-minute settling time and was counted as decision speed. Fixed on `redesign/phase-7-validation`; goes live with the next installation. Display only.
 - The earlier Phase 5 gap on hourly closes is covered: the 18:00 UTC H1/H4 close was stored within 2.8 s with no errors.
 - Not covered live: an order, and therefore order speed, slippage and per-strategy results. The emergency stop, disable and close-all were tested on the simulated broker, not pressed on the live system.
+
+### Session record 11 — Phase 7 preparation (16 December 2026)
+
+Done on `redesign/phase-7-validation`, with the bot and its database off. **Not installed on the live system.**
+
+| Plan item | State |
+|---|---|
+| Full regression suite and migration tests | Passed on this PC; repeat on the new computer |
+| Historical backtests with out-of-sample evaluation and costs | Done (three-year retest, session of 15 Dec): no evidence of an edge |
+| Disconnects, stale feeds, gaps, news, spread spikes, unclear answers | 19 drills through both brokers' complete workers, simulated terminals: pass. Four to repeat by hand in stage 2 |
+| RCG and Exness alone, then together | Rules written; needs weeks of running |
+| Review of drawdown, expectancy, slippage, missed signals, latency, limits | Tools ready: forward report, dashboard |
+| Explicit human approval before live | Written into the plan; live stays blocked |
+
+Found and fixed:
+
+1. **Order filled beyond its stop.** The emergency close was skipped when the broker already showed the stop. Now it is always closed.
+2. **No spread limit existed.** A SELL enters at the bid, so its live R:R looks normal in a spread spike. New default: refuse above 3 x the symbol's usual spread (median of the newest 500 M5 bars), `RISK_MAX_SPREAD_MULT`. None of last year's 517 signals came at more than 2 x the usual spread, so past results don't change.
+3. **Readiness could pass a strategy without an edge.** New `edge` check; it fails for strict entry.
+4. The forward test now has a start mark, measures running time (95% of market hours required) and lists operator actions.
+5. The forward report and backtest read the newest settings row of any strategy; now only strict entry's.

@@ -1,14 +1,18 @@
 """Demo forward test: how the live demo system actually behaves, measured against the backtest.
 
 `python -m app.validation.forward --account 3 [--since 2026-12-11] [--no-parity]`
+`python -m app.validation.forward --start "reason"` marks the beginning of a test: do it once,
+on the computer the bot will stay on. Everything is measured from the newest mark.
 
-The report covers four things:
+The report covers five things:
 
 * Results: closed demo trades in R with the same statistics (and 95% interval) as the backtest,
   and whether that is consistent with the backtest's own interval.
 * Execution quality: fill slippage, how quickly every stop was confirmed by the broker, partial
   fills, rejections, emergency closes, positions left unprotected, risk taken per trade.
 * Signal funnel: confirmed / rejected (by reason) / executed / expired signals.
+* Continuity: the share of open-market time the worker was running, and operator actions or
+  settings changes that interrupted the test.
 * Parity: the Stage A replay is run over the same period on the stored bars and compared with
   the signals the live worker produced. Live-only or replay-only signals point at differences
   between live and test conditions (late or revised bars, worker downtime, a bug) and are
@@ -21,6 +25,7 @@ import sys
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from itertools import pairwise
 from pathlib import Path
 
 import pandas as pd
@@ -29,7 +34,14 @@ from sqlalchemy.orm import Session
 
 from app.backtest import metrics
 from app.backtest.simulator import TradeResult
-from app.domain import SignalStatus, Timeframe, TradeEventType, TradeStatus
+from app.domain import (
+    AuditCategory,
+    Severity,
+    SignalStatus,
+    Timeframe,
+    TradeEventType,
+    TradeStatus,
+)
 from app.models import (
     AccountSnapshot,
     AuditEvent,
@@ -41,18 +53,49 @@ from app.models import (
     TradingAccount,
     TradingSignal,
 )
+from app.services.alerts import markets_open
+from app.strategies.mtf_price_action import NAME, RULES_VERSION
 
 REPORTS = Path("reports")
 OFFLINE_GAP = timedelta(minutes=15)       # no heartbeat this close to a bar = worker offline
+BEAT_GAP = timedelta(minutes=2)           # a longer silence is time the worker was not running
+START = "forward_test_started"
+INTERRUPTIONS = ("emergency_stop", "close_all_requested", "auto_trading_disabled",
+                 "auto_trading_enabled", "strategy_trading_off", "strategy_trading_on",
+                 "account_trading_off", "symbol_trading_off", "risk_limits_changed",
+                 "risk_limits_approved")
+
+
+def _aware(dt: datetime) -> datetime:
+    return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
 
 
 def _f(v) -> float | None:
     return float(v) if v is not None else None
 
 
+def start_test(db: Session, note: str, actor: str = "cli") -> datetime:
+    """Mark the start of a forward test, with the versions it is about."""
+    from app.risk.engine import active_limits
+    from app.services.reporting import audit
+    s = db.scalar(select(StrategySetting).where(StrategySetting.name == NAME)
+                  .order_by(StrategySetting.version.desc()))
+    lim, now = active_limits(db), datetime.now(UTC)
+    ev = audit(db, AuditCategory.CONTROL, "validation", START, f"Forward test started: {note}",
+               Severity.WARNING, actor=actor, strategy=NAME, rules_version=RULES_VERSION,
+               settings_version=s.version if s else None,
+               limits_version=lim.version if lim else None)
+    ev.occurred_at = now
+    db.commit()
+    return now
+
+
 def go_live_time(db: Session) -> datetime | None:
-    """When automated demo trading was first switched on (the forward test's natural start)."""
-    return db.scalar(select(AuditEvent.occurred_at)
+    """Start of the forward test: the newest mark, else when automated demo trading was first
+    switched on."""
+    marked = db.scalar(select(AuditEvent.occurred_at).where(AuditEvent.action == START)
+                       .order_by(AuditEvent.occurred_at.desc()))
+    return marked or db.scalar(select(AuditEvent.occurred_at)
                      .where(AuditEvent.action == "auto_trading_enabled")
                      .order_by(AuditEvent.occurred_at))
 
@@ -186,6 +229,37 @@ def was_online(beats: pd.DatetimeIndex, t: pd.Timestamp) -> bool:
     return any(abs(b - t) <= OFFLINE_GAP for b in near)
 
 
+def continuity(db: Session, account_id: int, since: datetime, until: datetime) -> dict:
+    """How much of the open-market time this account's worker was running."""
+    beats = [b.to_pydatetime() for b in heartbeat_times(db, account_id, since) if b <= until]
+    online, gaps = set(), []
+    edges = [since, *beats, until]
+    for a, b in pairwise(edges):
+        if b - a > BEAT_GAP:
+            gaps.append((a, b))
+    minute = since.replace(second=0, microsecond=0)
+    opened = total_off = 0
+    i = 0
+    while minute < until:
+        if markets_open(minute):
+            opened += 1
+            while i < len(gaps) and gaps[i][1] <= minute:
+                i += 1
+            if i < len(gaps) and gaps[i][0] <= minute < gaps[i][1]:
+                total_off += 1
+                online.add(i)
+        minute += timedelta(minutes=1)
+    longest = sorted((gaps[k] for k in online), key=lambda g: g[0] - g[1])[:5]
+    acts = db.execute(select(AuditEvent.occurred_at, AuditEvent.action, AuditEvent.message).where(
+        AuditEvent.action.in_(INTERRUPTIONS), AuditEvent.occurred_at > since,
+        AuditEvent.occurred_at <= until).order_by(AuditEvent.occurred_at)).all()
+    return {"market_hours": round(opened / 60, 1), "offline_hours": round(total_off / 60, 1),
+            "coverage_pct": round(100 * (opened - total_off) / opened, 1) if opened else None,
+            "gaps": len(online),
+            "longest_gaps": [f"{a:%Y-%m-%d %H:%M} to {b:%Y-%m-%d %H:%M}" for a, b in longest],
+            "operator_actions": [f"{t:%Y-%m-%d %H:%M} {a}: {m}" for t, a, m in acts]}
+
+
 def compare_signals(live: list[dict], replay: list[dict], beats: pd.DatetimeIndex,
                     tick: dict[str, float]) -> dict:
     """Match live and replayed signals by uid; report differences and unmatched ones."""
@@ -221,7 +295,8 @@ def parity(db: Session, account: TradingAccount, since: datetime, until: datetim
     from app.strategies.interfaces import SymbolContext
 
     rule, offset = rule_for(account.broker), account.server_utc_offset_min or 0
-    strat = db.scalar(select(StrategySetting).order_by(StrategySetting.version.desc()))
+    strat = db.scalar(select(StrategySetting).where(StrategySetting.name == NAME)
+                      .order_by(StrategySetting.version.desc()))
     params = dict(strat.parameters or {}) if strat else {}
     engine, lim = engine_from_db(db), active_limits(db, account.id)
     replay, tick = [], {}
@@ -282,6 +357,7 @@ def report(db: Session, account_id: int, since: datetime | None = None,
         "signals": signal_funnel(db, acc.id, since),
     }
     if with_parity:
+        out["continuity"] = continuity(db, acc.id, _aware(since), until)
         out["parity"] = parity(db, acc, since, until, log)
     return out
 
@@ -305,6 +381,12 @@ def write_report(rep: dict, out_dir: Path) -> Path:
     ]
     for k, v in e.items():
         lines.append(f"| {k.replace('_', ' ')} | {v} |")
+    if c := rep.get("continuity"):
+        lines += ["", "## Continuity", "",
+                  f"Running for {c['coverage_pct']}% of {c['market_hours']} open-market hours; "
+                  f"{c['gaps']} gaps, {c['offline_hours']} h in total.", ""]
+        lines += [f"- gap {g}" for g in c["longest_gaps"]]
+        lines += [f"- {a}" for a in c["operator_actions"][:50]]
     s = rep["signals"]
     lines += ["", "## Signals", "", f"{s['signals']} stored: {s['by_status']}.", ""]
     if s["rejection_reasons"]:
@@ -332,11 +414,18 @@ def main(argv=None) -> int:
     from app.db.session import SessionLocal
 
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--account", type=int, required=True)
+    ap.add_argument("--account", type=int)
+    ap.add_argument("--start", metavar="REASON", help="mark the start of a forward test")
     ap.add_argument("--since", help="UTC date/time; default: when automated trading went on")
     ap.add_argument("--no-parity", action="store_true", help="skip the Stage A replay")
     args = ap.parse_args(argv)
     since = (datetime.fromisoformat(args.since).replace(tzinfo=UTC) if args.since else None)
+    if args.start:
+        with SessionLocal() as db:
+            print(f"Forward test starts at {start_test(db, args.start):%Y-%m-%d %H:%M} UTC")
+        return 0
+    if args.account is None:
+        ap.error("--account is needed (or --start)")
     with SessionLocal() as db:
         rep = report(db, args.account, since, with_parity=not args.no_parity)
     out = REPORTS / f"forward-acc{args.account}-{datetime.now(UTC):%Y%m%d-%H%M}"

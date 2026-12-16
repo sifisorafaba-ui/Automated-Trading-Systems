@@ -1,5 +1,15 @@
 # Architecture and database design (Phases 1–10)
 
+## Redesign Phase 7: validation
+
+* `docs/DEMO_TEST_PLAN.md` holds the stages, pass mark and release gate, written before the test.
+* Spread gate: without a configured limit, the spread may not exceed `RISK_MAX_SPREAD_MULT` x the
+  symbol's median over the newest 500 M5 bars.
+* An order filled at or beyond its stop is always closed, whatever stop the broker shows.
+* `app/validation/forward.py`: start mark (`--start`), running time and interruptions.
+  `readiness.py`: checks for an edge, single submission and the failure drills.
+* `tests/test_failure_drills.py`: two complete workers on simulated terminals.
+
 ## Redesign Phase 6: strategy controls, diagnostics and speed
 
 * **Strategy switch.** `strategy_controls` (migration 0009), one row per strategy; no row = off.

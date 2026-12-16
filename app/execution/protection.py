@@ -42,10 +42,11 @@ def event(db: Session, trade: Trade, kind: TradeEventType, **fields) -> TradeEve
 
 
 def ensure_protection(db: Session, trade: Trade, pos: PositionSnapshot, adapter, digits,
-                      now: datetime, source: str, magic: int) -> bool:
-    """True if the position is (now) protected. Otherwise runs the emergency procedure."""
+                      now: datetime, source: str, magic: int, must_close: bool = False) -> bool:
+    """True if the position is (now) protected. Otherwise runs the emergency procedure.
+    `must_close`: filled at or beyond its stop, so no stop at that level can protect it."""
     tol = point(digits) * 2
-    if stop_ok(trade, pos.stop_loss, tol):
+    if not must_close and stop_ok(trade, pos.stop_loss, tol):
         if pos.stop_loss != trade.stop_loss and trade.stop_verified_at is not None:
             # Broker (or a person) tightened it: accept and record, never loosen back.
             event(db, trade, TradeEventType.SL_MODIFIED, old_stop_loss=trade.stop_loss,
@@ -59,10 +60,12 @@ def ensure_protection(db: Session, trade: Trade, pos: PositionSnapshot, adapter,
         return True
 
     audit(db, AuditCategory.EXECUTION, source, "stop_missing",
-          f"Trade {trade.id} ticket {pos.ticket}: broker stop {pos.stop_loss}, expected "
-          f"{trade.stop_loss}; re-attaching", Severity.CRITICAL,
+          f"Trade {trade.id} ticket {pos.ticket}: "
+          + (f"filled at {pos.open_price}, beyond its stop {trade.stop_loss}; closing"
+             if must_close else f"broker stop {pos.stop_loss}, expected {trade.stop_loss}; "
+                                "re-attaching"), Severity.CRITICAL,
           account_id=trade.account_id, trade_id=trade.id)
-    for attempt in range(1, REATTACH_ATTEMPTS + 1):
+    for attempt in range(1, 1 if must_close else REATTACH_ATTEMPTS + 1):
         res = adapter.modify_protection(pos.ticket, trade.stop_loss, trade.take_profit)
         event(db, trade, TradeEventType.SL_MODIFIED, old_stop_loss=pos.stop_loss,
               new_stop_loss=trade.stop_loss, broker_retcode=res.retcode,

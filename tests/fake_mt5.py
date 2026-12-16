@@ -201,7 +201,9 @@ class FakeBroker(FakeMT5):
         self.sent.append(dict(req))
         if req["action"] == 6:                                     # SL/TP modify
             p = self.open_positions.get(req["position"])
-            if p is None or self.reject_modify:
+            wrong_side = p is not None and (req["sl"] >= self.bid if p.type == self.ORDER_TYPE_BUY
+                                            else req["sl"] <= self.ask)
+            if p is None or self.reject_modify or wrong_side:
                 return TradeResult(10016, 0, 0, 0, 0, 0, 0, "Invalid stops", 0, 0, req)
             self.open_positions[p.ticket] = p._replace(sl=req["sl"], tp=req.get("tp", 0.0))
             return TradeResult(10009, 0, 0, 0, 0, 0, 0, "Request executed", 0, 0, req)

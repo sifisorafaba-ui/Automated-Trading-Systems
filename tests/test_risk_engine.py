@@ -207,6 +207,18 @@ def test_spread_limit(db, world):
     assert d.rejected_by == "spread"
 
 
+def test_spread_is_compared_with_what_is_usual(db, world):
+    """No limit set: refuse above 3 x the symbol's own median (20 points on the bars)."""
+    fake = world["fake"]
+    fake.ask = fake.bid + 0.60
+    assert evaluate(db, world, signal(db, world)).checks["spread"]["passed"]
+    fake.ask = fake.bid + 0.61
+    d = evaluate(db, world, signal(db, world))
+    assert d.rejected_by == "spread" and "usual 20" in d.checks["spread"]["note"]
+    off = SETTINGS.model_copy(update={"risk_max_spread_mult": 0})
+    assert evaluate(db, world, signal(db, world), settings=off).checks["spread"]["passed"]
+
+
 def test_price_drift_reduces_live_rr(db, world):
     world["fake"].bid, world["fake"].ask = 2659.7, 2660.0     # R:R now (2680-2660)/20 = 1.0
     d = evaluate(db, world, signal(db, world))

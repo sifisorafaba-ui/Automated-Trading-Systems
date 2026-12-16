@@ -34,12 +34,14 @@ from app.models import (
     TradingSignal,
     User,
 )
+from app.strategies.registry import STRATEGIES
 from app.validation.forward import execution_quality, go_live_time
 
 ROOT = Path(__file__).resolve().parents[2]
 FORWARD_MIN_DAYS = 56                 # eight weeks of demo trading ...
 FORWARD_MIN_TRADES = 30               # ... and enough closed trades per account to judge
 PARITY_MIN_PCT = 90.0
+COVERAGE_MIN_PCT = 95.0               # of open-market time the worker was running
 BACKUP_MAX_AGE = timedelta(hours=36)
 HEARTBEAT_MAX_AGE = timedelta(minutes=5)
 
@@ -73,6 +75,20 @@ TESTS = {
                 "test_worker.py": ["test_later_cycles_add_only_new_bars"]},
     "duplicates": {"test_schema.py": ["test_duplicate_signal_uid_rejected"],
                    "test_execution.py": ["test_one_position_per_symbol"]},
+    "once": {"test_execution_safety.py": [
+        "test_timeout_after_a_real_fill_is_adopted_and_never_resent",
+        "test_crash_while_sending_leaves_a_trade_the_monitor_resolves",
+        "test_empty_position_list_does_not_close_an_open_trade",
+        "test_database_refuses_a_second_trade_for_a_setup"],
+        "test_postgres_concurrency.py": [
+            "test_simultaneous_workers_never_exceed_the_combined_limits",
+            "test_a_frozen_terminal_does_not_block_the_other_broker"]},
+    "failures": {"test_failure_drills.py": [
+        "test_disconnect_with_an_open_trade", "test_stale_feed_blocks_entries",
+        "test_market_gaps_through_the_stop", "test_news_blackout_blocks_entries_only",
+        "test_spread_spike_blocks_both_directions", "test_unclear_broker_answer",
+        "test_database_outage", "test_both_brokers_share_the_risk",
+        "test_restart_with_an_open_trade", "test_weekend"]},
     "lookahead": {"test_backtest.py": ["test_stage_a_no_look_ahead_and_cache"]},
 }
 
@@ -149,7 +165,10 @@ def check_tested(db: Session, since) -> list[Check]:
              ("orders", "Rejected, partially filled and modified orders are handled and "
                         "reconciled"),
              ("limits", "Daily loss and drawdown controls block new entries"),
-             ("restart", "The system can restart and reconcile its state against both brokers")]
+             ("restart", "The system can restart and reconcile its state against both brokers"),
+             ("once", "An order is sent at most once and both brokers share one risk limit"),
+             ("failures", "Disconnects, stale prices, gaps, news, spread spikes, unclear broker "
+                          "answers and database outages are handled safely")]
     for key, title in specs:
         ok, ev = tests_present(key)
         out.append(Check(key, "13.1", title, PASS if ok else FAIL, ev))
@@ -193,10 +212,23 @@ def check_backtest(accounts, reports: Path) -> Check:
     return c
 
 
+def check_edge() -> Check:
+    """Working software is not a reason to risk money: the strategy itself must have shown a
+    positive result after costs on data it was not chosen on."""
+    c = Check("edge", "13.1", "The strategy has shown an edge after costs on unseen data", PASS)
+    for s in STRATEGIES.values():
+        if s.tradable:
+            c.evidence.append(f"{s.title}: {s.evidence}")
+            if not s.edge_shown:
+                c.status = FAIL
+    return c
+
+
 def check_forward(db: Session, accounts, since, reports: Path, now: datetime) -> Check:
     c = Check("forward", "13.1", "Demo forward testing shows stable behaviour over a meaningful "
               f"period (>= {FORWARD_MIN_DAYS} days, >= {FORWARD_MIN_TRADES} closed trades per "
-              f"account, parity >= {PARITY_MIN_PCT:.0f}%)", PASS)
+              f"account, parity >= {PARITY_MIN_PCT:.0f}%, running >= {COVERAGE_MIN_PCT:.0f}% of "
+              "market hours)", PASS)
     if since is None:
         c.status = PENDING
         c.evidence.append("automated demo trading has never been switched on")
@@ -226,6 +258,10 @@ def check_forward(db: Session, accounts, since, reports: Path, now: datetime) ->
             if p.get("agreement_pct") is not None and p["agreement_pct"] < PARITY_MIN_PCT:
                 c.status = FAIL if days >= FORWARD_MIN_DAYS else c.status
                 line += " (parity below target: investigate the listed differences)"
+            cov = (data.get("continuity") or {}).get("coverage_pct")
+            line += f"; running {cov}% of market hours"
+            if (cov is None or cov < COVERAGE_MIN_PCT) and c.status == PASS:
+                c.status = PENDING
             ex = data.get("execution", {})
             if ex.get("emergency_closes") or ex.get("stop_verification_failures"):
                 line += (f"; {ex.get('emergency_closes')} emergency closes, "
@@ -382,6 +418,7 @@ def evaluate(db: Session, now: datetime | None = None, root: Path = ROOT,
     checks += check_trading_evidence(db, accounts, evidence_since)
     checks += check_tested(db, evidence_since)
     checks.append(check_backtest(accounts, reports))
+    checks.append(check_edge())
     checks.append(check_forward(db, accounts, since, reports, now))
     checks += check_operations(db, accounts, root, now, s)
     checks += check_security(db, root, s)

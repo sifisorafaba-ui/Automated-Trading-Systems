@@ -10,7 +10,8 @@ first failing *enforced* gate is the rejection reason.
  3a arbitration      this account has not already traded the same setup, by any strategy
  3b quote_fresh      the broker's last quote is recent
  4 news_blackout     no high-impact event for the instrument/USD inside the blackout window
- 5 spread            current spread <= the symbol's (or default) maximum
+ 5 spread            current spread <= the symbol's (or default) maximum; with none set, <= a
+                     multiple of the symbol's recent median (RISK_MAX_SPREAD_MULT)
  6 price_vs_levels   the live entry price is still between the stop and the target
  7 risk_reward       live R:R >= minimum
  8 sizing            volume for 1% of equity (broker calculation, slippage, commission)
@@ -50,6 +51,7 @@ from app.domain import (
     ReservationStatus,
     Severity,
     SignalStatus,
+    Timeframe,
     TradeStatus,
 )
 from app.market_data.servertime import rule_for
@@ -60,6 +62,7 @@ from app.models import (
     AuditEvent,
     Broker,
     BrokerSymbol,
+    Candle,
     Instrument,
     RiskDecision,
     RiskReservation,
@@ -145,6 +148,14 @@ def strategy_off(db: Session, strategy_setting_id: int | None) -> str | None:
         return f"strategy {name or '?'} may not trade: {why}"
     c = db.get(StrategyControl, name, populate_existing=True)
     return None if c is not None and c.trading_enabled else f"strategy {name} is switched off"
+
+
+def usual_spread_points(db: Session, broker_symbol_id: int, bars: int = 500) -> int | None:
+    """Median recorded spread of the newest M5 bars (about two trading days)."""
+    v = sorted(x for x in db.scalars(select(Candle.spread_points).where(
+        Candle.broker_symbol_id == broker_symbol_id, Candle.timeframe == Timeframe.M5)
+        .order_by(Candle.open_time.desc()).limit(bars)) if x)
+    return v[len(v) // 2] if len(v) >= 50 else None
 
 
 # ---- shared state queries (also used by GET /risk/status) -------------------------------
@@ -314,11 +325,16 @@ class RiskEngine:
         gates["news_blackout"] = self._news(db, instrument, limits, now)
         spread_pts = int(((quote.ask - quote.bid) / point).to_integral_value())
         max_spread = bs.max_spread_points or limits.max_spread_points
+        note = None if max_spread else "no spread limit configured"
+        if not max_spread and self.s.risk_max_spread_mult and (
+                usual := usual_spread_points(db, bs.id)):
+            max_spread = int(usual * self.s.risk_max_spread_mult)
+            note = f"{self.s.risk_max_spread_mult:g} x the usual {usual} points"
         gates["spread"] = Gate(max_spread is None or spread_pts <= max_spread,
                                f"spread {spread_pts} > {max_spread} points"
                                if max_spread is not None and spread_pts > max_spread else None,
                                {"spread_points": spread_pts, "max_points": max_spread,
-                                "note": None if max_spread else "no spread limit configured"})
+                                "note": note})
         gates["price_vs_levels"] = Gate(inside, None if inside else
                                         f"live price {entry} is outside stop {stop} / "
                                         f"target {target}", {"live_entry": entry})

@@ -35,6 +35,7 @@ from app.market_data.service import TF_SECONDS, load_frame
 from app.models import BrokerSymbol, Instrument, StrategySetting, TradingAccount
 from app.risk.engine import active_limits
 from app.strategies.interfaces import SymbolContext
+from app.strategies.mtf_price_action import NAME
 
 VARIANTS = {
     "baseline": {},
@@ -84,7 +85,8 @@ def run(db, account_id: int, split: float = 0.7, folds: int = 4,
     variants = variants or VARIANTS
     acc = db.get(TradingAccount, account_id)
     rule, offset = rule_for(acc.broker), acc.server_utc_offset_min or 0
-    strat_row = db.scalar(select(StrategySetting).order_by(StrategySetting.version.desc()))
+    strat_row = db.scalar(select(StrategySetting).where(StrategySetting.name == NAME)
+                      .order_by(StrategySetting.version.desc()))
     base_params = dict(strat_row.parameters or {}) if strat_row else {}
     tm = (strat_row.trade_management if strat_row else None) or {}
     engine = engine_from_db(db)

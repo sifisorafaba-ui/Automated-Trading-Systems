@@ -1,5 +1,7 @@
 """Every strategy the system knows, and whether it may ever be switched on.
 
+Change `edge_shown` only together with a recorded test that passed its pre-written pass mark.
+
 `tradable` is a decision made in code, after validation, not on the dashboard: a strategy that
 failed its test can be shown and compared but not enabled.
 """
@@ -18,6 +20,7 @@ class StrategyInfo:
     tradable: bool
     why_not: str | None = None
     evidence: str = ""
+    edge_shown: bool = False        # out-of-sample evidence of a positive result after costs
 
 
 STRATEGIES: dict[str, StrategyInfo] = {s.name: s for s in (

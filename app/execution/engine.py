@@ -22,7 +22,6 @@ with its reservation held; the trade monitor finds out what happened (monitor.py
 in the order comment ("ats:<id>") is the key that links an order to its trade.
 """
 
-import dataclasses
 import time
 from dataclasses import dataclass
 from datetime import datetime
@@ -280,9 +279,9 @@ def adopt_position(db: Session, trade: Trade, pos, adapter, bs: BrokerSymbol, no
         trade.direction is Direction.SELL and pos.open_price >= trade.stop_loss)
     if gapped:
         trade.stop_verified_at = None
-        # Filled at or beyond the stop (a gap): treat as unprotected -> emergency close.
-        pos = dataclasses.replace(pos, stop_loss=None)
-    protected = ensure_protection(db, trade, pos, adapter, bs.digits, now, source, magic)
+    # Filled at or beyond the stop (a gap): close it, whatever stop the broker shows.
+    protected = ensure_protection(db, trade, pos, adapter, bs.digits, now, source, magic,
+                                  must_close=gapped)
     reservation_id = (trade.management_state or {}).get("reservation_id")
     if protected:
         trade.status = TradeStatus.OPEN

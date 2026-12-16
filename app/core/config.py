@@ -54,6 +54,9 @@ class Settings(BaseSettings):
     # balance at most this old.
     risk_max_quote_age_s: int = Field(30, ge=2)
     risk_max_snapshot_age_s: int = Field(300, ge=30)
+    # With no spread limit set for a symbol: refuse a trade while the spread is more than this many
+    # times its recent median. 0 = off.
+    risk_max_spread_mult: float = Field(3.0, ge=0, le=50)
     # Longest wait for the other broker's worker to finish reserving risk.
     risk_lock_timeout_ms: int = Field(5000, ge=100)
 

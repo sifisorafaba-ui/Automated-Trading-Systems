@@ -6,6 +6,7 @@ import time
 from datetime import UTC, datetime, timedelta
 
 import pandas as pd
+import pytest
 
 from app.brokers.supervisor import Supervisor
 from app.core.config import get_settings
@@ -231,3 +232,55 @@ def test_supervisor_reports_exits_and_ticks():
     finally:
         sup.stop(timeout=5)
     assert exits[0] == ("crashy", 4) and ticks
+
+
+# ---- Phase 7: start mark, continuity, edge ------------------------------------------------------
+def test_forward_test_starts_at_the_newest_mark(db):
+    from app.services import controls
+    controls._audit(db, "auto_trading_enabled", "on", "op")
+    db.commit()
+    first = forward.go_live_time(db)
+    assert first is not None
+    started = forward.start_test(db, "moved to the new PC")
+    got = forward.go_live_time(db)
+    assert got.replace(tzinfo=UTC) == started and started.replace(tzinfo=None) != first
+    again = forward.start_test(db, "new settings")
+    assert forward.go_live_time(db).replace(tzinfo=UTC) == again
+
+
+def test_continuity_counts_only_open_market_time(db):
+    from app.models import AccountSnapshot
+    from app.services import controls
+    acc = _account(db)
+    start = datetime(2026, 12, 9, 10, 0, tzinfo=UTC)             # a Wednesday
+    for m in [*range(0, 60), *range(120, 241)]:                  # off from 11:00 to 12:00
+        db.add(AccountSnapshot(account_id=acc.id, taken_at=start + timedelta(minutes=m),
+                               balance=1, equity=1, margin=0, margin_free=1, profit=0))
+    db.commit()
+    c = forward.continuity(db, acc.id, start, start + timedelta(hours=4))
+    assert c["market_hours"] == 4 and c["gaps"] == 1
+    assert c["coverage_pct"] == pytest.approx(75, abs=1)
+    sat = datetime(2026, 12, 12, 1, 0, tzinfo=UTC)
+    assert forward.continuity(db, acc.id, sat, sat + timedelta(hours=5))["coverage_pct"] is None
+    controls.emergency_stop(db, "op", "drill")
+    now = datetime.now(UTC)
+    c = forward.continuity(db, acc.id, now - timedelta(minutes=5), now + timedelta(minutes=1))
+    assert any("emergency_stop" in a for a in c["operator_actions"])
+
+
+def test_readiness_needs_an_edge_not_only_working_software(db, tmp_path, monkeypatch):
+    import dataclasses
+
+    from app.strategies import registry
+    r = readiness.evaluate(db, root=_project(tmp_path), settings=get_settings())
+    assert _status(r, "edge") == "FAIL" and not r["ready_for_controlled_live_use"]
+    assert _status(r, "failures") == "PASS" and _status(r, "once") == "PASS"
+    s = registry.STRATEGIES["mtf_price_action"]
+    monkeypatch.setitem(registry.STRATEGIES, s.name, dataclasses.replace(s, edge_shown=True))
+    assert readiness.check_edge().status == "PASS"
+
+
+def test_every_test_named_as_evidence_exists():
+    for key in readiness.TESTS:
+        ok, ev = readiness.tests_present(key)
+        assert ok, ev

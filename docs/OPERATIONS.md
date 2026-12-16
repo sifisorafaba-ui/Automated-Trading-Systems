@@ -100,6 +100,8 @@ switch.
 
 ## 7. Readiness for live use
 
+The rules of the demo test are in `docs/DEMO_TEST_PLAN.md`.
+
 `python -m app.validation.readiness` (also on the dashboard **Validation** page) evaluates
 spec section 13.1 plus operations and security checks:
 
